@@ -1,0 +1,14 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ebla
+GenericName=Book reader
+Comment=Read local Markdown and EPUB books
+Exec=ebla %F
+Icon=ebla
+Terminal=false
+Categories=Office;Viewer;
+MimeType=text/markdown;text/x-markdown;application/epub+zip;
+StartupNotify=true
+StartupWMClass=ebla
