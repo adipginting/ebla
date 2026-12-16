@@ -1,0 +1,35 @@
+[package]
+name = "ebla"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+description = "A calm, local reader for Markdown and reflowable EPUB books"
+publish = false
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+blitz-dom = "=0.3.0-beta.7"
+blitz-html = "=0.3.0-beta.7"
+blitz-paint = "=0.3.0-beta.7"
+blitz-traits = "=0.3.0-beta.7"
+anyrender = "0.16.0"
+anyrender_vello_cpu = { version = "0.20.0", features = ["multithreading", "filters"] }
+rbook = { version = "0.7.13", default-features = false, features = ["threadsafe"] }
+comrak = { version = "1.4.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25.1", default-features = false, features = ["png"] }
+url = "2"
+rfd = "0.18.0"
+thiserror = "2"
+percent-encoding = "2"
+roxmltree = "0.21"
+data-url = "0.3"
+smallvec = "1"
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+# Supplies the GPU headless renderer used by the ignored screenshot probe in app tests.
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11", "test-support"] }
