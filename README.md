@@ -42,10 +42,13 @@ browser engine, and no JavaScript.
 - **Identity:** an original Ebla tablet mark — a pale clay tablet bearing the cuneiform name of
   Ebla on the clay field — used as the app icon, the X11 window icon, the top-bar mark, and the
   welcome mark.
+- **Packaging:** a readable local `.deb` flow installs the binary, desktop launcher, icons, and
+  license notices system-wide. It is a native-architecture convenience package, not a signed
+  distribution artifact.
 
 Out of scope for v1 (per REQUIREMENTS.md): DRM, fixed-layout/comic EPUBs, audio/video, other
 formats, search, bookmarks, annotations, selection/copy, pagination, math rendering, sepia,
-packaging, EPUB JavaScript, editing.
+Flatpak/AppImage, Debian source packages and signed APT repositories, EPUB JavaScript, editing.
 
 ## Build and run
 
@@ -85,8 +88,37 @@ Wayland launchers and taskbars can show the Ebla tablet icon), run:
 It installs to `~/.local/bin/ebla`, `$XDG_DATA_HOME/applications/ebla.desktop`, and
 `$XDG_DATA_HOME/icons/hicolor/*/apps/ebla.*`. The installed desktop entry points at the
 installed binary directly, so `~/.local/bin` does not need to be on the session PATH. Set
-`EBLA_BIN` to install a binary from another location. A full distribution package is still
-out of scope for v1.
+`EBLA_BIN` to install a binary from another location.
+
+### Build a local Debian package
+
+For a system-wide install on Debian or Ubuntu, build a local `.deb`:
+
+```sh
+./scripts/package-deb.sh
+```
+
+The script builds the release binary through `scripts/cargo.sh`, stages the system layout
+from `packaging/deb/` and `assets/`, and writes `dist/ebla_<version>_<arch>.deb`. The version
+defaults to the Cargo package version with Debian revision `-1`, the architecture is the
+host's `dpkg` architecture, and the maintainer defaults to the checkout's git identity.
+Building requires `dpkg-deb` and `dpkg`; no `fakeroot` is needed. Install the result with apt:
+
+```sh
+sudo apt install ./dist/ebla_0.1.0-1_amd64.deb
+```
+
+The package owns `/usr/bin/ebla`, `/usr/share/applications/ebla.desktop`, the hicolor icons,
+and `/usr/share/doc/ebla/{copyright,LICENSE-MIT,LICENSE-APACHE,OFL-1.1.txt}`. It does not
+write user configuration or sessions. Its `postinst`/`postrm` scripts refresh the desktop and
+icon caches when the relevant tools are installed. The declared runtime dependencies cover the
+libraries linked by the binary plus the Wayland, EGL/GLES, and Vulkan libraries GPUI loads at
+runtime.
+
+Run `./scripts/package-deb.sh --help` for the options. `--binary PATH` (or `EBLA_BIN`)
+repackages an existing binary; `--output-dir` (`DEB_OUTPUT_DIR`), `--version` (`DEB_VERSION`),
+and `--maintainer` (`DEB_MAINTAINER`) override the defaults. This is a native-architecture
+convenience package, not a Debian source package, signed release, or APT repository.
 
 Configuration lives in `$XDG_CONFIG_HOME/ebla/settings.json` (or `~/.config/ebla/settings.json`);
 session state lives in `$XDG_STATE_HOME/ebla/` (or `~/.local/state/ebla/`), with per-instance
@@ -162,8 +194,9 @@ the cuneiform-font notice are in [assets/README.md](assets/README.md).
 
 The app embeds `ebla-512.png` for the X11 window icon and `ebla-256.png` for the top-bar and
 welcome marks. On Wayland, launcher/taskbar icons come from the installed desktop entry and
-hicolor icon theme; `scripts/install-user.sh` installs those for the current user. In the top
-bar the mark sits in a 32 px slot around 24 px of artwork.
+hicolor icon theme; `scripts/install-user.sh` installs those for the current user, while the
+`.deb` installs them system-wide. In the top bar the mark sits in a 32 px slot around 24 px of
+artwork.
 
 ## Tests and validation
 
@@ -178,10 +211,10 @@ reading-position preservation, and headless GPUI window tests (clicking Appearan
 keyboard focus traversal/activation, keyboard and wheel scrolling, TOC and font-list navigation,
 TOC jumps, Ctrl+W tab close, session restore, theme/font-size rebuilds, window-resize reflow,
 tab dragging and tab clicks, sidebar dragging, DRM fixtures, the user installer's layout and
-desktop-entry quoting, settings/position/recent merges across instances, per-instance session
-restore, absolute font-size scaling in style blocks and external stylesheets, and EPUB opening
-in the app shell). Incremental chapter layout is covered by job-stepping, job replacement,
-loading-state, and pending-TOC-jump tests.
+desktop-entry quoting, Debian package metadata and file layout, settings/position/recent merges
+across instances, per-instance session restore, absolute font-size scaling in style blocks and
+external stylesheets, and EPUB opening in the app shell). Incremental chapter layout is covered
+by job-stepping, job replacement, loading-state, and pending-TOC-jump tests.
 
 The ignored paint-bridge diagnostic records Blitz's paint-scene commands and is not part of the
 default test run:
@@ -222,7 +255,8 @@ The current file lints with 0 errors and 0 warnings.
 | `src/theme.rs` | DESIGN.md color roles for the GPUI UI |
 | `tests/` | Unit/integration tests and fixtures (`sample.md`, `mini.epub`) |
 | `assets/` | App icon SVG/PNGs, desktop-entry template, asset notes, and font license |
-| `scripts/` | Development cargo wrapper and per-user launcher installer |
+| `packaging/` | Debian package metadata and maintainer-script templates |
+| `scripts/` | Development cargo wrapper, per-user installer, and `.deb` package trigger |
 | `docs/` | Decision records, including the paint-bridge spike |
 | `.agents/skills/ebla-design/` | Project design skill (Laws of UX) |
 | `.probe/` | Development scratch: local toolchain, Cargo cache, probe artifacts (gitignored) |

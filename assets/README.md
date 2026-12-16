@@ -23,14 +23,16 @@ Files:
 
 - `ebla.svg` — vector source (self-contained paths; no font is needed to open it).
 - `ebla-32.png`, `ebla-48.png`, `ebla-64.png`, `ebla-128.png`, `ebla-256.png`, `ebla-512.png` —
-  raster exports for the window icon, in-app mark, and future packaging.
-- `ebla.desktop` — desktop entry template used by `scripts/install-user.sh`.
-  `Icon=ebla` expects the icon to be installed in the hicolor theme under the name `ebla`.
+  raster exports for the window icon, in-app mark, and Debian package.
+- `ebla.desktop` — desktop entry template used by `scripts/install-user.sh` and the Debian
+  package. `Icon=ebla` expects the icon to be installed in the hicolor theme under the name
+  `ebla`.
 - `OFL-1.1.txt` — license for the cuneiform glyph outlines (see below).
 
 The application embeds `ebla-512.png` for the X11 window icon and `ebla-256.png` for the
 in-app top-bar and welcome marks. On Wayland, the launcher/taskbar icon comes from the desktop
-entry and the icon theme; `scripts/install-user.sh` installs those for the current user.
+entry and the icon theme; `scripts/install-user.sh` installs those for the current user, and
+`scripts/package-deb.sh` installs the same files under `/usr`.
 
 ## Cuneiform outlines
 

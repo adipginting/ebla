@@ -2,3 +2,4 @@
 /.probe/
 /.npm-cache/
 /.dsh-headless-test/
+/dist/

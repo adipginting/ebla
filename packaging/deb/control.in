@@ -1,0 +1,21 @@
+Package: ebla
+Version: @VERSION@
+Section: office
+Priority: optional
+Architecture: @ARCH@
+Maintainer: @MAINTAINER@
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6, libegl1, libfontconfig1, libgcc-s1, libgles2, libvulkan1,
+ libwayland-client0, libwayland-egl1, libxcb1, libxkbcommon-x11-0,
+ libxkbcommon0
+Description: calm, local reader for Markdown and reflowable EPUB books
+ ebla is a reading-first desktop application for GNOME and KDE desktops. It
+ reads GitHub-flavored Markdown files and reflowable EPUB 2/3 books without a
+ webview or JavaScript.
+ .
+ Documents are laid out with Blitz and rendered through GPUI. Reader settings
+ override the book's theme, font, size, line height, and column width.
+ .
+ The package installs the system launcher entry and the Ebla tablet icons.
+ Settings, recent files, reading positions, and session data are created per
+ user under the XDG config and state directories when the application runs.

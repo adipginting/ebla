@@ -12,8 +12,9 @@ requirements interview; open technical risks are in §7.
 - Linux-first; app logic stays cross-platform-friendly (no Linux-only hacks unless required).
 - UI language: English.
 - App/binary name: `ebla`. License: dual MIT OR Apache-2.0.
-- v1 distribution: locally built `cargo build --release` binary. Packaging (Flatpak/AppImage/deb)
-  is deferred.
+- v1 distribution: locally built `cargo build --release` binary and a local native convenience
+  `.deb` package (`scripts/package-deb.sh`). Debian source packages, Flatpak, AppImage, signing,
+  and APT repositories remain deferred.
 - Multiple app instances are allowed (no single-instance lock).
 - Window size/position is remembered.
 
@@ -94,8 +95,9 @@ requirements interview; open technical risks are in §7.
 ## 6. Deferred beyond v1
 
 Search in document; bookmarks; annotations/highlights; text selection/copy; pagination;
-math rendering; sepia theme; remote-resource setting; packaging; EPUB JavaScript; media
-playback; editing; fixed-layout EPUB; DRM; other formats.
+math rendering; sepia theme; remote-resource setting; distribution packaging beyond the local
+convenience `.deb` (source packages, Flatpak, AppImage, signing, APT repositories); EPUB JavaScript;
+media playback; editing; fixed-layout EPUB; DRM; other formats.
 
 ## 7. Verified technical facts and known risks
 
