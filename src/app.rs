@@ -82,7 +82,6 @@ struct LayoutKey {
     scale_bits: u32,
     dark: bool,
     css: String,
-    reverse: bool,
 }
 
 struct ActiveLayoutJob {
@@ -125,8 +124,6 @@ enum FocusTarget {
     LineHeightUp,
     ColumnWidthDown,
     ColumnWidthUp,
-    NaturalScrollToggle,
-    ReverseScrollToggle,
     SidebarWidthDown,
     SidebarWidthUp,
     ResetSidebar,
@@ -150,8 +147,6 @@ impl FocusTarget {
                 | FocusTarget::LineHeightUp
                 | FocusTarget::ColumnWidthDown
                 | FocusTarget::ColumnWidthUp
-                | FocusTarget::NaturalScrollToggle
-                | FocusTarget::ReverseScrollToggle
                 | FocusTarget::SidebarWidthDown
                 | FocusTarget::SidebarWidthUp
                 | FocusTarget::ResetSidebar
@@ -308,7 +303,6 @@ impl EblaApp {
             app.scroll_y = Self::scroll_y_for_position(
                 app.tabs[index].layout.as_ref(),
                 &app.tabs[index].position,
-                app.settings.reverse_scroll,
             );
         }
 
@@ -391,7 +385,6 @@ impl EblaApp {
         self.scroll_y = Self::scroll_y_for_position(
             self.tabs.get(index).and_then(|tab| tab.layout.as_ref()),
             &self.tabs[index].position,
-            self.settings.reverse_scroll,
         );
         self.error = None;
         self.save_state_now();
@@ -428,7 +421,6 @@ impl EblaApp {
                     self.scroll_y = Self::scroll_y_for_position(
                         self.tabs.get(next).and_then(|tab| tab.layout.as_ref()),
                         &self.tabs[next].position,
-                        self.settings.reverse_scroll,
                     );
                 }
             }
@@ -477,7 +469,7 @@ impl EblaApp {
         let Some(layout) = tab.layout.as_ref() else {
             return;
         };
-        let position = layout.position_at_reversed(self.scroll_y, self.settings.reverse_scroll);
+        let position = layout.position_at(self.scroll_y);
         let path_key = tab.path_key.clone();
         if let Some(job) = self.layout_job.as_mut() {
             job.job.raise_target(position.chapter);
@@ -541,11 +533,10 @@ impl EblaApp {
             FocusTarget::FontSizeDown | FocusTarget::FontSizeUp => Some(2),
             FocusTarget::LineHeightDown | FocusTarget::LineHeightUp => Some(3),
             FocusTarget::ColumnWidthDown | FocusTarget::ColumnWidthUp => Some(4),
-            FocusTarget::NaturalScrollToggle | FocusTarget::ReverseScrollToggle => Some(5),
             FocusTarget::SidebarWidthDown
             | FocusTarget::SidebarWidthUp
-            | FocusTarget::ResetSidebar => Some(6),
-            FocusTarget::ResetAppearance => Some(7),
+            | FocusTarget::ResetSidebar => Some(5),
+            FocusTarget::ResetAppearance => Some(6),
             _ => None,
         }
     }
@@ -578,8 +569,6 @@ impl EblaApp {
             targets.push(FocusTarget::LineHeightUp);
             targets.push(FocusTarget::ColumnWidthDown);
             targets.push(FocusTarget::ColumnWidthUp);
-            targets.push(FocusTarget::NaturalScrollToggle);
-            targets.push(FocusTarget::ReverseScrollToggle);
             targets.push(FocusTarget::SidebarWidthDown);
             targets.push(FocusTarget::SidebarWidthUp);
             targets.push(FocusTarget::ResetSidebar);
@@ -743,8 +732,6 @@ impl EblaApp {
             FocusTarget::LineHeightUp => self.adjust_line_height(0.05, cx),
             FocusTarget::ColumnWidthDown => self.adjust_column_width(-40.0, cx),
             FocusTarget::ColumnWidthUp => self.adjust_column_width(40.0, cx),
-            FocusTarget::NaturalScrollToggle => self.toggle_natural_scroll(cx),
-            FocusTarget::ReverseScrollToggle => self.toggle_reverse_scroll(cx),
             FocusTarget::SidebarWidthDown => {
                 self.adjust_sidebar_width(-SIDEBAR_WIDTH_STEP, cx);
             }
@@ -847,7 +834,6 @@ impl EblaApp {
             scale_bits: scale.to_bits(),
             dark,
             css,
-            reverse: self.settings.reverse_scroll,
         };
         let tab_id = tab.book.id;
         let target_chapter = tab.position.chapter;
@@ -998,9 +984,6 @@ impl EblaApp {
                 Ok(LayoutStep::Installed) => {
                     tab.layout_key = Some(key.clone());
                     tab.render_error = None;
-                    if let Some(layout) = tab.layout.as_mut() {
-                        layout.set_reverse(self.settings.reverse_scroll);
-                    }
                     // The freshly parsed book already carries the persisted
                     // checkbox states; the DOM toggle and the source write
                     // happen together, so the installed layout is authoritative.
@@ -1013,7 +996,6 @@ impl EblaApp {
                     install_scroll = Some(Self::scroll_y_for_position(
                         tab.layout.as_ref(),
                         &tab.position,
-                        self.settings.reverse_scroll,
                     ));
                 }
                 Ok(LayoutStep::Appended) | Ok(LayoutStep::Pending) | Ok(LayoutStep::Complete) => {
@@ -1059,7 +1041,6 @@ impl EblaApp {
             self.pending_scroll = None;
             return;
         }
-        let reverse = self.settings.reverse_scroll;
         let target = {
             let Some(layout) = tab.layout.as_ref() else {
                 return;
@@ -1076,14 +1057,7 @@ impl EblaApp {
                 .as_deref()
                 .and_then(|anchor| layout.anchor_offset(pending.chapter, anchor))
                 .unwrap_or(0.0);
-            // Anchor offsets are in reading order; mirror them into the
-            // screen scroll offset in reverse mode.
-            let document_y = layout.offsets[pending.chapter] + local;
-            if reverse {
-                (layout.max_scroll() - document_y).clamp(0.0, layout.max_scroll())
-            } else {
-                document_y
-            }
+            layout.offsets[pending.chapter] + local
         };
         self.pending_scroll = None;
         self.set_scroll_y(target, cx);
@@ -1204,45 +1178,14 @@ impl EblaApp {
         cx.notify();
     }
 
-    fn toggle_natural_scroll(&mut self, cx: &mut Context<Self>) {
-        self.settings.natural_scroll = !self.settings.natural_scroll;
-        self.save_settings();
-        cx.notify();
-    }
-
-    fn toggle_reverse_scroll(&mut self, cx: &mut Context<Self>) {
-        // Preserve the reading position across the view flip: the stored
-        // position is in reading order, the screen offset is mirrored.
-        let position_before = self.active.and_then(|index| {
-            let tab = self.tabs.get(index)?;
-            let layout = tab.layout.as_ref()?;
-            Some(layout.position_at_reversed(self.scroll_y, self.settings.reverse_scroll))
-        });
-        self.settings.reverse_scroll = !self.settings.reverse_scroll;
-        if let Some(position) = position_before
-            && let Some(index) = self.active
-            && let Some(layout) = self.tabs.get(index).and_then(|tab| tab.layout.as_ref())
-        {
-            self.scroll_y = layout.scroll_for_position_with(&position, self.settings.reverse_scroll);
-        }
-        self.save_settings();
-        cx.notify();
-    }
-
-    /// Screen scroll delta for a reading-direction delta (positive = forward).
-    fn scroll_direction(&self) -> f32 {
-        if self.settings.reverse_scroll { -1.0 } else { 1.0 }
-    }
-
-    /// Screen scroll offset for a stored reading position, respecting the
-    /// reverse-scroll view mode. A missing layout (not built yet) yields 0.
+    /// Screen scroll offset for a stored reading position. A missing layout
+    /// (not built yet) yields 0.
     fn scroll_y_for_position(
         layout: Option<&ReaderLayout>,
         position: &ReadingPosition,
-        reverse: bool,
     ) -> f32 {
         layout
-            .map(|layout| layout.scroll_for_position_with(position, reverse))
+            .map(|layout| layout.scroll_for_position(position))
             .unwrap_or(0.0)
     }
 
@@ -1506,17 +1449,52 @@ impl EblaApp {
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let raw = event.delta.pixel_delta(window.line_height()).y.as_f32();
-        // Pointer scrolls (a physical mouse wheel or a trackpad) obey the
-        // natural-scroll toggle, which is independent of the whole-view
-        // reverse-scroll mode.
-        let natural = if self.settings.natural_scroll { -1.0 } else { 1.0 };
-        let delta = raw * self.scroll_direction() * natural;
+        // Natural scrolling is enforced everywhere: the wheel direction is
+        // always inverted relative to the platform delta.
+        let delta = -raw;
         if self.scroll_by(delta) {
             self.sync_active_position();
             self.touch_active_position();
             self.maybe_save_state();
             cx.notify();
         }
+    }
+
+    /// Overlay element for a GPUI `overflow_scroll` container that enforces
+    /// natural wheel scrolling. GPUI's built-in handler applies the raw delta
+    /// in the bubble phase; this element registers a capture-phase
+    /// `ScrollEvent` listener over the container bounds, negates the delta,
+    /// moves the handle's offset, and stops propagation so the default
+    /// (wrong-direction) handler never runs.
+    fn natural_scroll_overlay(handle: ScrollHandle) -> AnyElement {
+        canvas(
+            move |bounds, window, _cx| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_bounds, hitbox, window, _cx| {
+                let view_id = window.current_view();
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture
+                        || !hitbox.should_handle_scroll(window)
+                    {
+                        return;
+                    }
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    let offset = handle.offset();
+                    let max = handle.max_offset();
+                    let next = point(offset.x, (offset.y - delta.y).clamp(-max.y, px(0.0)));
+                    if next != offset {
+                        handle.set_offset(next);
+                        cx.notify(view_id);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                });
+            },
+        )
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .size_full()
+        .into_any_element()
     }
 
     fn on_reader_mouse_down(
@@ -1538,11 +1516,10 @@ impl EblaApp {
         {
             return;
         }
-        let reverse = self.settings.reverse_scroll;
         let checkbox = self.active.and_then(|index| {
             let tab = self.tabs.get_mut(index)?;
             let layout = tab.layout.as_mut()?;
-            let toggled = layout.toggle_checkbox_at(self.scroll_y, local_x, local_y, reverse);
+            let toggled = layout.toggle_checkbox_at(self.scroll_y, local_x, local_y);
             if let Some((_, _, _, states)) = &toggled {
                 tab.checkbox_states = states.clone();
             }
@@ -1562,8 +1539,7 @@ impl EblaApp {
             let Some(layout) = tab.layout.as_ref() else {
                 return;
             };
-            let reverse = self.settings.reverse_scroll;
-            layout.link_at(self.scroll_y, local_x, local_y, reverse)
+            layout.link_at(self.scroll_y, local_x, local_y)
         };
         if let Some(link) = link {
             self.follow_link(&link, cx);
@@ -1706,7 +1682,6 @@ impl EblaApp {
     }
 
     fn jump_to_toc(&mut self, entry_index: usize, cx: &mut Context<Self>) {
-        let reverse = self.settings.reverse_scroll;
         let (tab_id, chapter, anchor, target) = {
             let Some(index) = self.active else {
                 return;
@@ -1730,12 +1705,7 @@ impl EblaApp {
                         .as_deref()
                         .and_then(|fragment| layout.anchor_offset(entry.chapter, fragment))
                         .unwrap_or(0.0);
-                    let document_y = layout.offsets[entry.chapter] + local;
-                    if reverse {
-                        (layout.max_scroll() - document_y).clamp(0.0, layout.max_scroll())
-                    } else {
-                        document_y
-                    }
+                    layout.offsets[entry.chapter] + local
                 });
             (tab.book.id, entry.chapter, anchor, target)
         };
@@ -1759,8 +1729,6 @@ impl EblaApp {
         if chapter >= layout.offsets.len() {
             return None;
         }
-        // `tab.position` is in reading order, so the chapter-relative offset
-        // is a reading-order offset regardless of the reverse view mode.
         let local = (layout.scroll_for_position(&tab.position) - layout.offsets[chapter]).max(0.0);
         let mut best: Option<(usize, f32)> = None;
         for (entry_index, entry) in tab.book.toc.iter().enumerate() {
@@ -1936,7 +1904,7 @@ impl EblaApp {
         cx: &mut Context<Self>,
     ) {
         let height = (window.viewport_size().height.as_f32() - TAB_HEIGHT).max(1.0);
-        if self.scroll_by(height * 0.85 * self.scroll_direction()) {
+        if self.scroll_by(height * 0.85) {
             self.sync_active_position();
             self.touch_active_position();
             self.maybe_save_state();
@@ -1946,7 +1914,7 @@ impl EblaApp {
 
     fn page_up_action(&mut self, _: &ScrollPageUp, window: &mut Window, cx: &mut Context<Self>) {
         let height = (window.viewport_size().height.as_f32() - TAB_HEIGHT).max(1.0);
-        if self.scroll_by(-height * 0.85 * self.scroll_direction()) {
+        if self.scroll_by(-height * 0.85) {
             self.sync_active_position();
             self.touch_active_position();
             self.maybe_save_state();
@@ -1955,18 +1923,7 @@ impl EblaApp {
     }
 
     fn scroll_top_action(&mut self, _: &ScrollTop, _window: &mut Window, cx: &mut Context<Self>) {
-        // "Top" is the reading start. With reversed scrolling the start is
-        // the bottom of the layout, so the shortcut follows the flow.
-        let target = if self.settings.reverse_scroll {
-            self.active
-                .and_then(|index| self.tabs.get(index))
-                .and_then(|tab| tab.layout.as_ref())
-                .map(ReaderLayout::max_scroll)
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        self.set_scroll_y(target, cx);
+        self.set_scroll_y(0.0, cx);
     }
 
     fn scroll_bottom_action(
@@ -1975,15 +1932,12 @@ impl EblaApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = if self.settings.reverse_scroll {
-            0.0
-        } else {
-            self.active
-                .and_then(|index| self.tabs.get(index))
-                .and_then(|tab| tab.layout.as_ref())
-                .map(ReaderLayout::max_scroll)
-                .unwrap_or(0.0)
-        };
+        let target = self
+            .active
+            .and_then(|index| self.tabs.get(index))
+            .and_then(|tab| tab.layout.as_ref())
+            .map(ReaderLayout::max_scroll)
+            .unwrap_or(0.0);
         self.set_scroll_y(target, cx);
     }
 
@@ -2350,23 +2304,32 @@ impl EblaApp {
                     )
                     .child(
                         div()
-                            .id("toc-list")
+                            .relative()
                             .flex_1()
                             .min_h(px(0.0))
-                            .overflow_scroll()
-                            .track_scroll(&self.toc_scroll)
-                            .px(px(8.0))
-                            .py(px(8.0))
-                            .when(entries.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .p(px(12.0))
-                                        .text_size(px(13.0))
-                                        .text_color(palette.on_surface_variant)
-                                        .child("No contents"),
-                                )
-                            })
-                            .children(entries),
+                            .child(
+                                div()
+                                    .id("toc-list")
+                                    .absolute()
+                                    .top(px(0.0))
+                                    .left(px(0.0))
+                                    .size_full()
+                                    .overflow_scroll()
+                                    .track_scroll(&self.toc_scroll)
+                                    .px(px(8.0))
+                                    .py(px(8.0))
+                                    .when(entries.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .p(px(12.0))
+                                                .text_size(px(13.0))
+                                                .text_color(palette.on_surface_variant)
+                                                .child("No contents"),
+                                        )
+                                    })
+                                    .children(entries),
+                            )
+                            .child(Self::natural_scroll_overlay(self.toc_scroll.clone())),
                     )
                     .child(
                         div()
@@ -2690,16 +2653,25 @@ impl EblaApp {
             }
             font_controls = font_controls.child(
                 div()
-                    .id("font-list")
+                    .relative()
                     .w_full()
                     .h(px(180.0))
-                    .overflow_scroll()
-                    .track_scroll(&self.font_scroll)
-                    .border_1()
-                    .border_color(palette.outline)
-                    .rounded(px(8.0))
-                    .bg(palette.surface)
-                    .children(font_rows),
+                    .child(
+                        div()
+                            .id("font-list")
+                            .absolute()
+                            .top(px(0.0))
+                            .left(px(0.0))
+                            .size_full()
+                            .overflow_scroll()
+                            .track_scroll(&self.font_scroll)
+                            .border_1()
+                            .border_color(palette.outline)
+                            .rounded(px(8.0))
+                            .bg(palette.surface)
+                            .children(font_rows),
+                    )
+                    .child(Self::natural_scroll_overlay(self.font_scroll.clone())),
             );
         }
 
@@ -2748,26 +2720,6 @@ impl EblaApp {
                 this.adjust_column_width(40.0, cx);
             }),
         );
-        let natural_scroll_row = toggle_row(
-            "natural-scroll-toggle",
-            "Natural scroll",
-            self.settings.natural_scroll,
-            palette,
-            self.focus_target == Some(FocusTarget::NaturalScrollToggle),
-            cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.toggle_natural_scroll(cx);
-            }),
-        );
-        let reverse_scroll_row = toggle_row(
-            "reverse-scroll-toggle",
-            "Reverse scroll",
-            self.settings.reverse_scroll,
-            palette,
-            self.focus_target == Some(FocusTarget::ReverseScrollToggle),
-            cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.toggle_reverse_scroll(cx);
-            }),
-        );
         let sidebar_width_row = numeric_row(
             "Width",
             format!("{:.0} px", self.settings.sidebar_width),
@@ -2786,6 +2738,7 @@ impl EblaApp {
 
         div()
             .id("settings")
+            .relative()
             .absolute()
             .top(px(TAB_HEIGHT))
             .right(px(0.0))
@@ -2835,6 +2788,7 @@ impl EblaApp {
             .child(
                 div()
                     .id("settings-scroll")
+                    .relative()
                     .flex_1()
                     .min_h(px(0.0))
                     .overflow_scroll()
@@ -2867,15 +2821,6 @@ impl EblaApp {
                             .flex()
                             .flex_col()
                             .gap(px(6.0))
-                            .child(section_label("Scrolling"))
-                            .child(natural_scroll_row)
-                            .child(reverse_scroll_row),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
                             .child(section_label("Sidebar"))
                             .child(sidebar_width_row)
                             .child(button(
@@ -2899,6 +2844,16 @@ impl EblaApp {
                             this.reset_appearance(cx);
                         }),
                     )),
+            )
+            .child(
+                div()
+                    .id("settings-scroll-overlay")
+                    .absolute()
+                    .top(px(48.0))
+                    .left(px(0.0))
+                    .w(px(SETTINGS_WIDTH))
+                    .h(px((reading_height - 48.0).max(0.0)))
+                    .child(Self::natural_scroll_overlay(self.settings_scroll.clone())),
             )
             .into_any_element()
     }
@@ -3014,10 +2969,7 @@ impl Render for EblaApp {
                 if active_layout_is_stale {
                     layout_loading = true;
                 } else if let Some(layout) = tab.layout.as_mut() {
-                    let percent = (layout
-                        .progress_at(self.scroll_y, self.settings.reverse_scroll)
-                        * 100.0)
-                        .round() as i32;
+                    let percent = (layout.progress_at(self.scroll_y) * 100.0).round() as i32;
                     if layout.is_complete() {
                         progress = Some(percent);
                     }
@@ -3320,50 +3272,6 @@ fn numeric_row(
         )
 }
 
-fn toggle_row(
-    id: &'static str,
-    label: &'static str,
-    on: bool,
-    palette: Palette,
-    focused: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .debug_selector(move || id.to_string())
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .h(px(36.0))
-        .px(px(12.0))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(if on { palette.primary } else { palette.outline })
-        .bg(if on {
-            palette.primary_container
-        } else {
-            palette.surface_container
-        })
-        .when(focused, |style| style.shadow(focus_shadow(palette)))
-        .text_color(if on {
-            palette.on_primary_container
-        } else {
-            palette.on_surface
-        })
-        .text_size(px(14.0))
-        .cursor_pointer()
-        .hover(|style| {
-            style
-                .bg(palette.primary_container)
-                .text_color(palette.on_primary_container)
-        })
-        .on_click(on_click)
-        .child(label)
-        .child(div().text_size(px(13.0)).child(if on { "On" } else { "Off" }))
-}
-
 fn focus_shadow(palette: Palette) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.0), px(0.0), palette.on_surface.into())
@@ -3522,8 +3430,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn reverse_scroll_toggle_is_available_in_appearance(cx: &mut TestAppContext) {
-        cx.update(|cx| bind_keybindings(cx));
+    async fn appearance_has_no_scroll_settings(cx: &mut TestAppContext) {
         let (mut vcx, app) = window_with(
             cx,
             AppState::default(),
@@ -3533,24 +3440,16 @@ mod tests {
         .await;
         app.update(&mut vcx, |app, cx| app.toggle_settings_panel(false, cx));
         vcx.run_until_parked();
-        assert!(!app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
-        assert!(!app.read_with(&vcx, |app, _| app.settings.natural_scroll));
-        let row = vcx
-            .debug_bounds("reverse-scroll-toggle")
-            .expect("reverse scroll toggle should be laid out");
-        vcx.simulate_click(row.center(), Modifiers::default());
-        vcx.run_until_parked();
-        assert!(app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
-        let natural_row = vcx
-            .debug_bounds("natural-scroll-toggle")
-            .expect("natural scroll toggle should be laid out");
-        vcx.simulate_click(natural_row.center(), Modifiers::default());
-        vcx.run_until_parked();
-        assert!(app.read_with(&vcx, |app, _| app.settings.natural_scroll));
+        assert!(app.read_with(&vcx, |app, _| app.settings_open));
+        assert!(vcx.debug_bounds("natural-scroll-toggle").is_none());
+        assert!(vcx.debug_bounds("reverse-scroll-toggle").is_none());
+        let json = serde_json::to_string(&app.read_with(&vcx, |app, _| app.settings.clone())).unwrap();
+        assert!(!json.contains("natural_scroll"));
+        assert!(!json.contains("reverse_scroll"));
     }
 
     #[gpui::test]
-    async fn natural_scroll_inverts_the_physical_wheel_direction(cx: &mut TestAppContext) {
+    async fn wheel_scrolling_is_always_natural(cx: &mut TestAppContext) {
         let (mut vcx, app) = window_with(
             cx,
             AppState::default(),
@@ -3559,8 +3458,6 @@ mod tests {
         )
         .await;
         app.update(&mut vcx, |app, cx| {
-            app.settings.reverse_scroll = false;
-            app.settings.natural_scroll = false;
             app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
         });
         cx.run_until_parked();
@@ -3583,34 +3480,100 @@ mod tests {
             vcx.run_until_parked();
         };
 
-        // A wheel event arrives as a signed y delta; the physical direction
-        // maps to the sign in the platform layer. Natural scrolling must
-        // invert whatever traditional scrolling does.
+        // Natural scrolling is enforced: the wheel delta is always inverted
+        // relative to the platform sign. With no setting to change, the
+        // negative and positive wheel events must move the view in opposite
+        // directions with equal magnitude.
         let before = app.read_with(&vcx, |app, _| app.scroll_y);
-
-        app.update(&mut vcx, |app, cx| {
-            app.settings.natural_scroll = false;
-            app.set_scroll_y(before, cx);
-        });
-        vcx.run_until_parked();
         wheel(&mut vcx, 120.0);
-        let traditional_step = app.read_with(&vcx, |app, _| app.scroll_y) - before;
-
-        app.update(&mut vcx, |app, cx| {
-            app.settings.natural_scroll = true;
-            app.set_scroll_y(before, cx);
-        });
+        let step_a = app.read_with(&vcx, |app, _| app.scroll_y) - before;
+        app.update(&mut vcx, |app, cx| app.set_scroll_y(before, cx));
         vcx.run_until_parked();
-        wheel(&mut vcx, 120.0);
-        let natural_step = app.read_with(&vcx, |app, _| app.scroll_y) - before;
+        wheel(&mut vcx, -120.0);
+        let step_b = app.read_with(&vcx, |app, _| app.scroll_y) - before;
 
+        assert!(step_a.abs() > 1.0, "wheel must scroll: {step_a}");
         assert!(
-            traditional_step.abs() > 1.0,
-            "a wheel event should move the view: {traditional_step}"
+            (step_a + step_b).abs() < 1.0,
+            "wheel direction must invert: {step_a} vs {step_b}"
         );
+    }
+
+    #[gpui::test]
+    async fn sidebar_and_panel_wheel_scrolling_is_natural(cx: &mut TestAppContext) {
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            420.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        app.update(&mut vcx, |app, cx| app.toggle_settings_panel(false, cx));
+        vcx.run_until_parked();
+        // The settings panel is a scrollable GPUI container. Natural
+        // scrolling inverts the wheel delta: a negative delta (wheel toward
+        // the user on typical platforms) moves the content toward the start,
+        // i.e. the offset y becomes more positive (0 is the top).
+        // Scroll away from the start first so a wheel-up has room to move.
+        app.update(&mut vcx, |app, _| {
+            app.settings_scroll.set_offset(point(px(0.0), px(-284.5)));
+        });
+        vcx.run_until_parked();
+        let _ = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: point(px(1000.0), px(300.0)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let natural_up = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
         assert!(
-            (traditional_step + natural_step).abs() < 1.0,
-            "natural scroll must invert the wheel: traditional {traditional_step}, natural {natural_step}"
+            natural_up > px(-284.5),
+            "natural wheel-up should move the view toward the start (offset y increases): -284.5 -> {natural_up:?}"
+        );
+        // The opposite wheel direction scrolls forward (content down).
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: point(px(1000.0), px(300.0)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(120.0))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let natural_down = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
+        assert!(
+            natural_down < natural_up,
+            "natural wheel-down should move the view forward (offset y decreases): {natural_up:?} -> {natural_down:?}"
+        );
+
+        // The TOC sidebar list: shrink the window so the entries overflow.
+        app.update(&mut vcx, |app, cx| {
+            app.settings.sidebar_visible = true;
+            app.settings_open = false;
+            cx.notify();
+        });
+        vcx.simulate_resize(size(px(700.0), px(160.0)));
+        vcx.run_until_parked();
+        let toc_max = app.read_with(&vcx, |app, _| app.toc_scroll.max_offset().y);
+        assert!(toc_max.as_f32() > 0.0, "TOC should overflow at a short height");
+        if toc_max < px(1.0).abs() {
+            return;
+        }
+        let toc_mid = px(-(toc_max.as_f32()) / 2.0);
+        app.update(&mut vcx, |app, _| app.toc_scroll.set_offset(point(px(0.0), toc_mid)));
+        vcx.run_until_parked();
+        let toc_pos = vcx
+            .debug_bounds("sidebar")
+            .expect("sidebar should be laid out")
+            .center();
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: toc_pos,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let toc_after = app.read_with(&vcx, |app, _| app.toc_scroll.offset().y);
+        assert!(
+            toc_after > toc_mid,
+            "natural wheel-up in the TOC sidebar should move toward the start: {toc_mid:?} -> {toc_after:?}"
         );
     }
 
@@ -4054,70 +4017,6 @@ mod tests {
         }
         let after = app.read_with(&vcx, |app, _| app.scroll_y);
         assert_ne!(before, after, "wheel event did not scroll the reader");
-    }
-
-    #[gpui::test]
-    async fn reverse_scroll_preserves_reading_position_and_mirrors_progress(
-        cx: &mut TestAppContext,
-    ) {
-        let (mut vcx, app) = window_with(
-            cx,
-            AppState::default(),
-            420.0,
-            Some(fixture("sample.md")),
-        )
-        .await;
-        app.update(&mut vcx, |app, cx| {
-            app.settings.reverse_scroll = true;
-            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
-        });
-        cx.run_until_parked();
-        // At the reading start with reversed flow, the screen scroll offset
-        // is the bottom of the layout and progress is 0%.
-        let max = app.read_with(&vcx, |app, _| {
-            app.tabs[0].layout.as_ref().map(|layout| layout.max_scroll()).unwrap_or(0.0)
-        });
-        if max > 0.0 {
-            app.update(&mut vcx, |app, cx| app.set_scroll_y(max, cx));
-            let position = app.read_with(&vcx, |app, _| app.tabs[0].position);
-            assert_eq!(position.chapter, 0);
-            let progress = app.read_with(&vcx, |app, _| {
-                app.tabs[0]
-                    .layout
-                    .as_ref()
-                    .map(|layout| layout.progress_at(app.scroll_y, true))
-                    .unwrap_or(-1.0)
-            });
-            assert!(progress < 0.01, "reading start should be 0% progress, got {progress}");
-        }
-    }
-
-    #[gpui::test]
-    async fn toggling_reverse_scroll_mirrors_the_offset(cx: &mut TestAppContext) {
-        let (mut vcx, app) = window_with(
-            cx,
-            AppState::default(),
-            420.0,
-            Some(fixture("sample.md")),
-        )
-        .await;
-        let before = app.read_with(&vcx, |app, _| {
-            let layout = app.tabs[0].layout.as_ref()?;
-            Some(layout.position_at_reversed(app.scroll_y, app.settings.reverse_scroll))
-        });
-        app.update(&mut vcx, |app, cx| app.toggle_reverse_scroll(cx));
-        assert!(app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
-        let after = app.read_with(&vcx, |app, _| {
-            let layout = app.tabs[0].layout.as_ref()?;
-            Some(layout.position_at_reversed(app.scroll_y, app.settings.reverse_scroll))
-        });
-        if let (Some(before), Some(after)) = (before, after) {
-            assert_eq!(before.chapter, after.chapter);
-            assert!(
-                (before.fraction - after.fraction).abs() < 0.01,
-                "reading position changed across the view flip: {before:?} -> {after:?}"
-            );
-        }
     }
 
     #[gpui::test]
