@@ -310,6 +310,127 @@ impl ChapterRenderer {
         self.set_checkbox_node_checked(id, checked);
         Some(checked)
     }
+
+    /// Find every case-insensitive occurrence of `query` in this chapter's
+    /// rendered text, in document order. Each match carries the document
+    /// coordinates (CSS px, chapter content space) of the rect(s) covering it
+    /// so the reader can scroll to and highlight it.
+    pub fn search_text(&self, query: &str) -> Vec<SearchMatch> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.to_lowercase();
+        let mut out = Vec::new();
+        let mut stack = vec![self.doc.root_node().id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.doc.get_node(id) else {
+                continue;
+            };
+            for child in node.children.iter().rev() {
+                stack.push(*child);
+            }
+            let Some(element) = node.element_data() else {
+                continue;
+            };
+            let Some(inline) = element.inline_layout_data.as_ref() else {
+                continue;
+            };
+            let text = inline.text.as_str();
+            let haystack = text.to_lowercase();
+            if haystack.len() != text.len() {
+                // Lowercasing changed the byte length (rare Unicode cases);
+                // fall back to a case-sensitive scan so byte offsets stay
+                // valid for Parley.
+                let mut search_from = 0;
+                while let Some(found) = text[search_from..].find(query) {
+                    let start = search_from + found;
+                    let end = start + query.len();
+                    self.push_match(&mut out, id, start, end);
+                    search_from = end.max(start + 1);
+                }
+                continue;
+            }
+            let mut search_from = 0;
+            while let Some(found) = haystack[search_from..].find(&needle) {
+                let start = search_from + found;
+                let end = start + needle.len();
+                // Skip matches that include an inline-box placeholder; it
+                // stands in for a non-text box and has no glyph geometry.
+                if text.is_char_boundary(start)
+                    && text.is_char_boundary(end)
+                    && !text[start..end].contains('\u{FFFC}')
+                {
+                    self.push_match(&mut out, id, start, end);
+                }
+                search_from = end.max(start + 1);
+            }
+        }
+        out
+    }
+
+    fn push_match(
+        &self,
+        out: &mut Vec<SearchMatch>,
+        node_id: blitz_dom::NodeId,
+        start: usize,
+        end: usize,
+    ) {
+        let Some(node) = self.doc.get_node(node_id) else {
+            return;
+        };
+        let Some(element) = node.element_data() else {
+            return;
+        };
+        let Some(inline) = element.inline_layout_data.as_ref() else {
+            return;
+        };
+        let layout = &inline.layout;
+        let scale = layout.scale().max(1e-6) as f64;
+        let cursor_start =
+            parley::Cursor::from_byte_index(layout, start, parley::Affinity::Downstream);
+        let cursor_end =
+            parley::Cursor::from_byte_index(layout, end, parley::Affinity::Downstream);
+        let selection = parley::Selection::new(cursor_start, cursor_end);
+        let mut line_rects: Vec<(f64, f64, f64, f64)> = Vec::new();
+        selection.geometry_with(layout, |rect, _line_idx| {
+            line_rects.push((
+                rect.x0 / scale,
+                rect.y0 / scale,
+                rect.x1 / scale,
+                rect.y1 / scale,
+            ));
+        });
+        if line_rects.is_empty() {
+            return;
+        }
+        // Document-space origin of the inline root's content box, matching
+        // the geometry blitz-paint uses for text selection highlights.
+        let absolute = node.absolute_position(0.0, 0.0);
+        let layout_box = node.final_layout();
+        let origin_x = absolute.x + layout_box.padding.left + layout_box.border.left;
+        let origin_y = absolute.y + layout_box.padding.top + layout_box.border.top;
+        let origin_x = origin_x as f64;
+        let origin_y = (origin_y + inline.block_offset) as f64;
+        for (x0, y0, x1, y1) in line_rects {
+            out.push(SearchMatch {
+                x: (origin_x + x0) as f32,
+                y: (origin_y + y0) as f32,
+                width: (x1 - x0) as f32,
+                height: (y1 - y0) as f32,
+            });
+        }
+    }
+}
+
+/// One line fragment of a text match, in the chapter's content coordinates
+/// (CSS px, unscrolled, relative to the chapter's top-left).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SearchMatch {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 fn settle(doc: &mut HtmlDocument) {
@@ -360,6 +481,33 @@ mod tests {
         let image = renderer.render_slice(0).unwrap();
         let (w, h) = (image.size(0).width.0, image.size(0).height.0);
         assert_eq!((w, h), (400, 300));
+    }
+
+    #[test]
+    fn search_finds_matches_with_document_geometry() {
+        let html = "<html><body style='margin:0'><p style='margin:0'>Hello world, hello again.</p><p style='margin:0'><div style='height:400px'></div></p><p style='margin:0'>Second hello</p></body></html>";
+        let renderer = renderer(html);
+        let matches = renderer.search_text("hello");
+        assert_eq!(matches.len(), 3, "matches: {matches:?}");
+        // Every match has a sensible rect.
+        for m in &matches {
+            assert!(m.width > 1.0 && m.height > 1.0, "{m:?}");
+            assert!(m.x >= 0.0 && m.y >= 0.0, "{m:?}");
+        }
+        // The third match is on a different line far below the first two.
+        assert!(matches[2].y > matches[0].y + 300.0, "{matches:?}");
+        // Case-insensitive by default.
+        assert_eq!(renderer.search_text("HELLO").len(), 3);
+        // Empty or whitespace queries match nothing.
+        assert!(renderer.search_text("   ").is_empty());
+        assert!(renderer.search_text("absent").is_empty());
+    }
+
+    #[test]
+    fn search_skips_inline_box_placeholders() {
+        let html = "<html><body style='margin:0'><p style='margin:0'>a<img style='width:8px;height:8px'>b</p></body></html>";
+        let renderer = renderer(html);
+        assert!(renderer.search_text("ab").is_empty());
     }
 
     #[test]

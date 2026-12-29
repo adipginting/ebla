@@ -292,6 +292,44 @@ impl ReaderLayout {
         }
         None
     }
+
+    /// Search every laid-out chapter for `query` and return all match
+    /// fragments in reading order. Only chapters built so far are searched;
+    /// callers should wait for `is_complete()` for a full-document search.
+    pub fn search(&self, query: &str) -> Vec<SearchHit> {
+        let mut hits = Vec::new();
+        for (chapter, renderer) in self.chapters.iter().enumerate() {
+            let chapter_offset = self.offsets.get(chapter).copied().unwrap_or(0.0);
+            for m in renderer.search_text(query) {
+                hits.push(SearchHit {
+                    chapter,
+                    x: m.x,
+                    // `y` is the reading-order document coordinate (chapter
+                    // offset included), which is what the reader scrolls to.
+                    y: chapter_offset + m.y,
+                    width: m.width,
+                    height: m.height,
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            a.y.partial_cmp(&b.y)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        hits
+    }
+}
+
+/// A search hit in reading order: a rect in the reader's document
+/// coordinates (CSS px, chapter offsets included, unscrolled).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SearchHit {
+    pub chapter: usize,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 pub enum LayoutStep {
@@ -489,6 +527,23 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         Arc::new(Book::load(path, 1).unwrap())
+    }
+
+    #[test]
+    fn search_returns_hits_across_chapters_in_reading_order() {
+        let settings = Settings::default();
+        let book = mini_book();
+        let layout = ReaderLayout::build(&book, &settings, false, 480.0, 300.0, 1.0).unwrap();
+        let hits = layout.search("e");
+        // Every hit is inside the laid-out document and ordered top-to-bottom.
+        assert!(!hits.is_empty(), "expected matches in the mini EPUB");
+        for pair in hits.windows(2) {
+            assert!(pair[0].y <= pair[1].y + 0.01, "{hits:?}");
+        }
+        let chapter_count = layout.chapters.len();
+        assert!(hits.iter().all(|hit| hit.chapter < chapter_count));
+        assert!(layout.search("").is_empty());
+        assert!(layout.search("zzzz-no-such-text").is_empty());
     }
 
     #[test]

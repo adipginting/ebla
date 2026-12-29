@@ -24,6 +24,11 @@ browser engine, and no JavaScript.
   panel, and the font list: rolling the wheel away from you (up) moves the page up to reveal
   content lower down, and pulling it toward you (down) moves the page down. There is no scroll
   setting; the behavior is enforced uniformly.
+- **Search in document:** Ctrl+F (or the top-bar Find button) opens a find bar with an input
+  field, match counter, previous/next and close. Matching is case-insensitive over the rendered
+  text of every chapter (Markdown and EPUB), every match is highlighted over the reader, and
+  Enter / Shift+Enter step through matches, wrapping around and scrolling to each hit. Escape
+  closes the find bar.
 - **Reading:** continuous vertical scrolling in a measured column; one window with a tab strip
   that reorders by drag; a TOC sidebar that can be hidden or widened; percentage progress.
 - **Opening:** file picker, drag-and-drop, and CLI paths; a welcome screen with recent files;
@@ -34,10 +39,10 @@ browser engine, and no JavaScript.
 - **Appearance:** light/dark/follow-system, reading font family from system fonts, font size,
   line height, and column width. Reader settings override the book for those properties,
   including absolute font sizes; the rest of the book's CSS is honored.
-- **Shortcuts:** Ctrl+O open, Ctrl+W close tab, Ctrl+Tab / Ctrl+Shift+Tab switch tabs,
-  Ctrl+Shift+PageUp/PageDown move the active tab, Ctrl+B hide/show the Contents sidebar,
-  Space/PageDown and PageUp scroll, Home/End jump to top/bottom, Escape closes Appearance or
-  errors.
+- **Shortcuts:** Ctrl+O open, Ctrl+W close tab, Ctrl+F find, Ctrl+Tab / Ctrl+Shift+Tab switch
+  tabs, Ctrl+Shift+PageUp/PageDown move the active tab, Ctrl+B hide/show the Contents sidebar,
+  Space/PageDown and PageUp scroll, Home/End jump to top/bottom, Escape closes the find bar,
+  Appearance, or errors.
 - **Keyboard focus:** Tab / Shift+Tab move through chrome controls, Enter or Space activates,
   Up/Down moves within Contents and the font list, and Left/Right adjusts numeric controls.
   Escape closes Appearance/errors, or leaves chrome focus when no panel is open.
@@ -72,9 +77,16 @@ Read-only remains the rule; the exceptions are explicit and narrow:
   top-down meaning, and the document content order is unchanged (top-down). Older settings
   files that still contain `natural_scroll`/`reverse_scroll` load without error and the keys
   are dropped on the next save.
+- **Search in document** (v1.1) matches the query case-insensitively against each chapter's
+  Blitz inline text layout (in `render.rs`), converts the Parley selection geometry into
+  document coordinates, and returns hits in reading order across chapters (`reader.rs`,
+  `ReaderLayout::search`). The App keeps one find-bar state; matches are recomputed when the
+  query changes or the active layout changes, and are shown as highlight rects over the reader
+  with the current hit emphasized. It covers Markdown and EPUB alike; text selection and
+  copy remain out of scope.
 
 Out of scope for v1 (per REQUIREMENTS.md): DRM, fixed-layout/comic EPUBs, audio/video, other
-formats, search, bookmarks, annotations, selection/copy, pagination, math rendering, sepia,
+formats, bookmarks, annotations, selection/copy, pagination, math rendering, sepia,
 Flatpak/AppImage, Debian source packages and signed APT repositories, EPUB JavaScript, editing.
 
 ## Build and run

@@ -1650,6 +1650,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "parley",
  "percent-encoding",
  "rbook",
  "rfd",

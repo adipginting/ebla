@@ -11,7 +11,7 @@ use gpui::{
     IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, QuitMode, Render, RenderImage, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TaskExt, Window, WindowAppearance,
-    WindowBounds, WindowOptions, actions, canvas, div, img, point, px, size,
+    WindowBounds, WindowOptions, actions, canvas, div, img, point, px, rgba, size,
 };
 use gpui_platform::application;
 use url::Url;
@@ -50,6 +50,11 @@ actions!(
         NavigateDown,
         NavigateLeft,
         NavigateRight,
+        OpenSearch,
+        CloseSearch,
+        SearchNext,
+        SearchPrev,
+        SearchBackspace,
     ]
 );
 
@@ -96,6 +101,17 @@ struct PendingScroll {
     tab_id: u64,
     chapter: usize,
     anchor: Option<String>,
+}
+
+/// A search-hit rectangle painted over the reader, in chapter/document
+/// coordinates (CSS px, unscrolled).
+#[derive(Clone, Copy)]
+struct SearchHighlight {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    current: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -221,6 +237,13 @@ pub struct EblaApp {
     layout_generation: u64,
     layout_task_generation: Option<u64>,
     pending_scroll: Option<PendingScroll>,
+    search_open: bool,
+    search_query: String,
+    search_matches: Vec<crate::reader::SearchHit>,
+    search_index: usize,
+    /// Layout identity the current `search_matches` were computed against, so
+    /// results are refreshed when the layout or active tab changes.
+    search_layout_key: Option<(u64, Option<LayoutKey>, usize)>,
 }
 
 impl EblaApp {
@@ -262,6 +285,11 @@ impl EblaApp {
             layout_generation: 0,
             layout_task_generation: None,
             pending_scroll: None,
+            search_open: false,
+            search_query: String::new(),
+            search_matches: Vec::new(),
+            search_index: 0,
+            search_layout_key: None,
         };
 
         let saved_tabs = std::mem::take(&mut app.state.tabs);
@@ -1414,6 +1442,166 @@ impl EblaApp {
             .push(cx.observe_window_appearance(window, |_this, _window, cx| cx.notify()));
     }
 
+    // ---- Find in document ------------------------------------------------
+
+    fn search_layout_id(&self) -> Option<(u64, Option<LayoutKey>, usize)> {
+        let index = self.active?;
+        let tab = self.tabs.get(index)?;
+        Some((tab.book.id, tab.layout_key.clone(), index))
+    }
+
+    fn open_search(&mut self, cx: &mut Context<Self>) {
+        if self.active.is_none() {
+            return;
+        }
+        self.search_open = true;
+        self.focus_target = None;
+        // Recompute immediately so the count reflects the existing query.
+        self.recompute_search(cx);
+        cx.notify();
+    }
+
+    fn close_search(&mut self, cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        self.search_open = false;
+        self.search_matches.clear();
+        self.search_layout_key = None;
+        cx.notify();
+    }
+
+    /// Recompute matches for the active tab when the query or the laid-out
+    /// document changed. Matches are searched only once the layout is
+    /// complete so the whole document is covered; until then the list stays
+    /// empty and no hit is highlighted.
+    fn recompute_search(&mut self, _cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        let Some(index) = self.active else {
+            self.search_matches.clear();
+            self.search_layout_key = None;
+            return;
+        };
+        let Some(tab) = self.tabs.get(index) else {
+            self.search_matches.clear();
+            self.search_layout_key = None;
+            return;
+        };
+        let query = self.search_query.clone();
+        let layout = tab.layout.as_ref();
+        let complete = layout.is_some_and(|layout| layout.is_complete());
+        if !complete {
+            self.search_matches.clear();
+            return;
+        }
+        let key = self.search_layout_id();
+        if self.search_layout_key == key {
+            return;
+        }
+        self.search_layout_key = key;
+        self.search_matches = layout.map(|layout| layout.search(&query)).unwrap_or_default();
+        if self.search_index >= self.search_matches.len() {
+            self.search_index = 0;
+        }
+    }
+
+    fn set_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.search_query == query {
+            return;
+        }
+        self.search_query = query;
+        self.search_index = 0;
+        self.search_layout_key = None;
+        self.recompute_search(cx);
+        self.scroll_to_search_match(self.search_index, cx);
+        cx.notify();
+    }
+
+    fn search_insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        let mut query = self.search_query.clone();
+        query.push_str(text);
+        self.set_search_query(query, cx);
+    }
+
+    fn search_backspace(&mut self, cx: &mut Context<Self>) {
+        if !self.search_open {
+            return;
+        }
+        let mut query = self.search_query.clone();
+        query.pop();
+        self.set_search_query(query, cx);
+    }
+
+    fn search_next(&mut self, cx: &mut Context<Self>) {
+        if !self.search_open || self.search_matches.is_empty() {
+            return;
+        }
+        self.search_index = (self.search_index + 1) % self.search_matches.len();
+        self.scroll_to_search_match(self.search_index, cx);
+        cx.notify();
+    }
+
+    fn search_prev(&mut self, cx: &mut Context<Self>) {
+        if !self.search_open || self.search_matches.is_empty() {
+            return;
+        }
+        self.search_index = (self.search_index
+            + self.search_matches.len()
+            - 1)
+            % self.search_matches.len();
+        self.scroll_to_search_match(self.search_index, cx);
+        cx.notify();
+    }
+
+    /// Bring the match at `index` into view (about a quarter down the
+    /// viewport) and record the reading position.
+    fn scroll_to_search_match(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(hit) = self.search_matches.get(index).copied() else {
+            return;
+        };
+        let viewport_height = self
+            .active
+            .and_then(|i| self.tabs.get(i))
+            .and_then(|tab| tab.layout.as_ref())
+            .map(|layout| layout.viewport_height)
+            .unwrap_or(0.0);
+        let target = (hit.y - viewport_height * 0.25).max(0.0);
+        self.set_scroll_y(target, cx);
+    }
+
+    fn open_search_action(&mut self, _: &OpenSearch, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(cx);
+    }
+
+    fn close_search_action(&mut self, _: &CloseSearch, _window: &mut Window, cx: &mut Context<Self>) {
+        self.close_search(cx);
+    }
+
+    fn search_next_action(&mut self, _: &SearchNext, _window: &mut Window, cx: &mut Context<Self>) {
+        self.search_next(cx);
+    }
+
+    fn search_prev_action(&mut self, _: &SearchPrev, _window: &mut Window, cx: &mut Context<Self>) {
+        self.search_prev(cx);
+    }
+
+    fn search_backspace_action(
+        &mut self,
+        _: &SearchBackspace,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.search_open {
+            self.search_backspace(cx);
+            cx.stop_propagation();
+        }
+    }
+
     fn set_scroll_y(&mut self, target: f32, cx: &mut Context<Self>) {
         let Some(index) = self.active else {
             return;
@@ -1809,6 +1997,11 @@ impl EblaApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_open {
+            self.close_search(cx);
+            cx.stop_propagation();
+            return;
+        }
         self.close_panel(cx);
     }
 
@@ -1827,6 +2020,10 @@ impl EblaApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_open {
+            cx.stop_propagation();
+            return;
+        }
         self.focus_next(false, cx);
     }
 
@@ -1836,6 +2033,10 @@ impl EblaApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_open {
+            cx.stop_propagation();
+            return;
+        }
         self.focus_next(true, cx);
     }
 
@@ -1845,6 +2046,11 @@ impl EblaApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_open {
+            self.search_next(cx);
+            cx.stop_propagation();
+            return;
+        }
         self.activate_focus(cx);
     }
 
@@ -1854,6 +2060,11 @@ impl EblaApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.search_open {
+            self.search_insert(" ", cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.focus_target.is_some() {
             self.activate_focus(cx);
         } else {
@@ -2056,6 +2267,16 @@ impl EblaApp {
             self.focus_target == Some(FocusTarget::OpenBook),
             cx.listener(|this, _: &ClickEvent, _window, cx| this.open_book_dialog(cx)),
         );
+        let find_button = button(
+            "find-button",
+            "Find",
+            palette,
+            self.search_open,
+            false,
+            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.open_search(cx);
+            }),
+        );
         let appearance_button = button(
             "appearance-button",
             "Appearance",
@@ -2135,6 +2356,7 @@ impl EblaApp {
                     .when(has_tab && !self.settings.sidebar_visible, |this| {
                         this.child(show_contents_button)
                     })
+                    .when(has_tab, |this| this.child(find_button))
                     .child(open_button)
                     .child(appearance_button),
             )
@@ -2346,6 +2568,163 @@ impl EblaApp {
             .into_any_element()
     }
 
+    /// The floating find bar shown at the top of the reading area while the
+    /// search is open: query field, match counter, prev/next and close.
+    fn render_search_bar(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let query = self.search_query.clone();
+        let (count_label, current_label) = if self.search_query.trim().is_empty() {
+            (String::new(), String::new())
+        } else if self.search_matches.is_empty() {
+            ("No matches".to_string(), String::new())
+        } else {
+            let index = self.search_index.min(self.search_matches.len().saturating_sub(1));
+            (
+                format!("{} of {}", index + 1, self.search_matches.len()),
+                String::new(),
+            )
+        };
+        let _ = current_label;
+        let entity = cx.entity();
+        let focus_handle = self.focus_handle.clone();
+        let input_field = div()
+            .id("search-input")
+            .debug_selector(|| "search-input".into())
+            .relative()
+            .flex_1()
+            .min_w(px(140.0))
+            .h(px(32.0))
+            .px(px(8.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(palette.primary)
+            .bg(palette.surface)
+            .text_size(px(13.0))
+            .text_color(palette.on_surface)
+            .flex()
+            .items_center()
+            .child(if query.is_empty() {
+                div()
+                    .text_color(palette.on_surface_variant)
+                    .child("Find in document")
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(query.clone())
+                    .child(
+                        div()
+                            .w(px(1.0))
+                            .h(px(16.0))
+                            .ml(px(1.0))
+                            .bg(palette.primary),
+                    )
+                    .into_any_element()
+            })
+            .child(
+                canvas(
+                    |_bounds, _window, _cx| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus_handle,
+                            gpui::ElementInputHandler::new(bounds, entity.clone()),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .size_full(),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                }),
+            );
+        let count = if count_label.is_empty() {
+            div().w(px(0.0)).into_any_element()
+        } else {
+            div()
+                .debug_selector(|| "search-count".into())
+                .text_size(px(12.0))
+                .text_color(palette.on_surface_variant)
+                .child(count_label)
+                .into_any_element()
+        };
+        let icon_button = |id: &'static str,
+                           label: &'static str,
+                           on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .text_size(px(14.0))
+                .text_color(palette.on_surface)
+                .hover(|style| style.bg(palette.primary_container))
+                .on_click(on_click)
+                .child(label)
+        };
+        let prev = icon_button(
+            "search-prev",
+            "‹",
+            Box::new(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.search_prev(cx);
+            })),
+        );
+        let next = icon_button(
+            "search-next",
+            "›",
+            Box::new(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.search_next(cx);
+            })),
+        );
+        let close = icon_button(
+            "search-close",
+            "×",
+            Box::new(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.close_search(cx);
+            })),
+        );
+        div()
+            .id("search-bar")
+            .debug_selector(|| "search-bar".into())
+            .absolute()
+            .top(px(12.0))
+            .right(px(16.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(44.0))
+            .px(px(8.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(palette.outline)
+            .bg(palette.surface_container)
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.on_surface_variant)
+                    .child("Find"),
+            )
+            .child(input_field)
+            .child(count)
+            .child(prev)
+            .child(next)
+            .child(close)
+            .into_any_element()
+    }
+
     fn render_reading_area(
         &self,
         palette: Palette,
@@ -2385,6 +2764,23 @@ impl EblaApp {
         }
         let scroll_y = self.scroll_y;
         let column_bounds = self.column_bounds.clone();
+        let highlights: Vec<SearchHighlight> = if self.search_open {
+            self.search_matches
+                .iter()
+                .enumerate()
+                .map(|(index, hit)| SearchHighlight {
+                    x: hit.x,
+                    y: hit.y,
+                    width: hit.width,
+                    height: hit.height,
+                    current: index == self.search_index,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let highlight_color = rgba(0xE9B49A66);
+        let current_color = rgba(0xE9B49ACC);
         let canvas_element = canvas(
             move |bounds, _window, _cx| {
                 *column_bounds.borrow_mut() = Some(bounds);
@@ -2409,6 +2805,25 @@ impl EblaApp {
                             0,
                             false,
                         );
+                    }
+                    for highlight in &highlights {
+                        let top = highlight.y - scroll_y;
+                        if top + highlight.height < 0.0 || top > reading_height {
+                            continue;
+                        }
+                        let rect = Bounds::new(
+                            point(
+                                bounds.left() + px(highlight.x),
+                                bounds.top() + px(top),
+                            ),
+                            size(px(highlight.width), px(highlight.height)),
+                        );
+                        let color = if highlight.current {
+                            current_color
+                        } else {
+                            highlight_color
+                        };
+                        window.paint_quad(gpui::fill(rect, color));
                     }
                 });
             },
@@ -2952,6 +3367,11 @@ impl Render for EblaApp {
         } else {
             self.layout_job = None;
             self.layout_task_generation = None;
+            self.search_open = false;
+            self.search_matches.clear();
+        }
+        if has_tab && self.search_open {
+            self.recompute_search(cx);
         }
 
         let mut slices = Vec::new();
@@ -3026,6 +3446,11 @@ impl Render for EblaApp {
             .on_action(cx.listener(Self::scroll_bottom_action))
             .on_action(cx.listener(Self::move_tab_left_action))
             .on_action(cx.listener(Self::move_tab_right_action))
+            .on_action(cx.listener(Self::open_search_action))
+            .on_action(cx.listener(Self::close_search_action))
+            .on_action(cx.listener(Self::search_next_action))
+            .on_action(cx.listener(Self::search_prev_action))
+            .on_action(cx.listener(Self::search_backspace_action))
             .on_drop(cx.listener(Self::on_file_drop));
 
         root = root.child(self.render_top_bar(palette, progress_label, cx));
@@ -3055,6 +3480,9 @@ impl Render for EblaApp {
                 layout_loading,
                 cx,
             ));
+            if self.search_open {
+                reading_row = reading_row.child(self.render_search_bar(palette, cx));
+            }
             if sidebar_visible {
                 if let Some(drag) = sidebar_drag {
                     let guide_x = drag.preview_width;
@@ -3104,6 +3532,95 @@ impl Render for EblaApp {
 impl Focusable for EblaApp {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl gpui::EntityInputHandler for EblaApp {
+    fn text_for_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        adjusted_range: &mut Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        // The search field's content as UTF-16 code units, matching GPUI's
+        // input protocol.
+        let utf16: Vec<u16> = self.search_query.encode_utf16().collect();
+        let start = range.start.min(utf16.len());
+        let end = range.end.min(utf16.len()).max(start);
+        if let Some(adjusted_range) = adjusted_range {
+            *adjusted_range = start..end;
+        }
+        String::from_utf16(&utf16[start..end]).ok()
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<gpui::UTF16Selection> {
+        let len = self.search_query.encode_utf16().count();
+        Some(gpui::UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        Some(0..0)
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_open {
+            return;
+        }
+        self.search_insert(text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<std::ops::Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.search_open {
+            return;
+        }
+        self.search_insert(new_text, cx);
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.search_query.encode_utf16().count())
     }
 }
 
@@ -3351,6 +3868,9 @@ fn bind_keybindings(cx: &mut App) {
         KeyBinding::new("home", ScrollTop, None),
         KeyBinding::new("end", ScrollBottom, None),
         KeyBinding::new("escape", CloseSettings, None),
+        KeyBinding::new("ctrl-f", OpenSearch, None),
+        KeyBinding::new("shift-enter", SearchPrev, None),
+        KeyBinding::new("backspace", SearchBackspace, None),
     ]);
 }
 
@@ -3406,6 +3926,139 @@ mod tests {
         });
         vcx.run_until_parked();
         (vcx, app)
+    }
+
+    #[gpui::test]
+    async fn ctrl_f_opens_search_and_finds_matches(cx: &mut TestAppContext) {
+        cx.update(|cx| bind_keybindings(cx));
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            820.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        assert!(!app.read_with(&vcx, |app, _| app.search_open));
+
+        vcx.simulate_keystrokes("ctrl-f");
+        vcx.run_until_parked();
+        assert!(app.read_with(&vcx, |app, _| app.search_open));
+        assert!(vcx.debug_bounds("search-bar").is_some());
+        assert!(vcx.debug_bounds("search-input").is_some());
+
+        vcx.simulate_input("link");
+        vcx.run_until_parked();
+        assert_eq!(
+            app.read_with(&vcx, |app, _| app.search_query.clone()),
+            "link"
+        );
+        let count = app.read_with(&vcx, |app, _| app.search_matches.len());
+        assert!(count >= 1, "expected matches for 'link' in sample.md, got {count}");
+        assert_eq!(app.read_with(&vcx, |app, _| app.search_index), 0);
+
+        // Enter advances to the next match; shift-enter goes back.
+        if count > 1 {
+            vcx.simulate_keystrokes("enter");
+            vcx.run_until_parked();
+            assert_eq!(app.read_with(&vcx, |app, _| app.search_index), 1);
+            vcx.simulate_keystrokes("shift-enter");
+            vcx.run_until_parked();
+            assert_eq!(app.read_with(&vcx, |app, _| app.search_index), 0);
+        }
+
+        // Escape closes the search bar and clears the matches.
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(!app.read_with(&vcx, |app, _| app.search_open));
+        assert!(app.read_with(&vcx, |app, _| app.search_matches.is_empty()));
+        assert!(vcx.debug_bounds("search-bar").is_none());
+    }
+
+    #[gpui::test]
+    async fn search_scrolls_to_the_match_and_wraps(cx: &mut TestAppContext) {
+        cx.update(|cx| bind_keybindings(cx));
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            300.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        vcx.simulate_keystrokes("ctrl-f");
+        vcx.run_until_parked();
+        // Pick a word that appears both near the top and further down.
+        vcx.simulate_input("item");
+        vcx.run_until_parked();
+        let hits = app.read_with(&vcx, |app, _| app.search_matches.clone());
+        assert!(hits.len() >= 2, "expected multiple 'item' hits: {hits:?}");
+        let first_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        // Move to the last hit, then one more wraps back to the first.
+        let count = hits.len();
+        for _ in 1..count {
+            vcx.simulate_keystrokes("enter");
+            vcx.run_until_parked();
+        }
+        assert_eq!(app.read_with(&vcx, |app, _| app.search_index), count - 1);
+        let last_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(
+            last_scroll > first_scroll,
+            "scrolling to later matches should move the reader down: {first_scroll} -> {last_scroll}"
+        );
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(app.read_with(&vcx, |app, _| app.search_index), 0);
+        let wrapped_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(
+            wrapped_scroll <= first_scroll + 1.0,
+            "wrapping should return to the first match: {wrapped_scroll} vs {first_scroll}"
+        );
+    }
+
+    #[gpui::test]
+    async fn search_field_types_spaces_and_backspaces(cx: &mut TestAppContext) {
+        cx.update(|cx| bind_keybindings(cx));
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            820.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        vcx.simulate_keystrokes("ctrl-f");
+        vcx.run_until_parked();
+        // "short quotation" exists in the fixture's blockquote.
+        vcx.simulate_input("short");
+        vcx.run_until_parked();
+        let scroll_before_space = app.read_with(&vcx, |app, _| app.scroll_y);
+        vcx.simulate_keystrokes("space");
+        vcx.run_until_parked();
+        let scroll_after_space = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert_eq!(
+            app.read_with(&vcx, |app, _| app.search_query.clone()),
+            "short "
+        );
+        // Space must not have scrolled the reader (a page-down step would
+        // move it by ~85% of the viewport).
+        assert!(
+            (scroll_after_space - scroll_before_space).abs() < 1.0,
+            "space in the search field must not scroll the page: {scroll_before_space} -> {scroll_after_space}"
+        );
+        vcx.simulate_input("quotation");
+        vcx.run_until_parked();
+        assert_eq!(
+            app.read_with(&vcx, |app, _| app.search_query.clone()),
+            "short quotation"
+        );
+        assert!(
+            app.read_with(&vcx, |app, _| !app.search_matches.is_empty()),
+            "expected matches for 'short quotation'"
+        );
+        vcx.simulate_keystrokes("backspace");
+        vcx.run_until_parked();
+        assert_eq!(
+            app.read_with(&vcx, |app, _| app.search_query.clone()),
+            "short quotatio"
+        );
     }
 
     #[gpui::test]
