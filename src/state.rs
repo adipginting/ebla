@@ -42,6 +42,9 @@ pub struct Settings {
     pub column_width: f32,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
+    /// Invert the vertical scroll direction (wheel and scroll keys).
+    #[serde(default)]
+    pub reverse_scroll: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
             column_width: 720.0,
             sidebar_visible: true,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
+            reverse_scroll: false,
         }
     }
 }
@@ -234,22 +238,35 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
         .and_then(|text| serde_json::from_str(&text).ok())
 }
 
-fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?
         .to_string_lossy();
-    let temp = parent.join(format!(".{name}.{}.tmp", std::process::id()));
-    fs::write(&temp, contents)?;
-    if let Err(err) = fs::rename(&temp, path) {
+    let temp = parent.join(format!(
+        ".{name}.ebla-{}-{}.tmp",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let result = (|| {
+        fs::write(&temp, contents)?;
+        if let Ok(metadata) = fs::metadata(path) {
+            let _ = fs::set_permissions(&temp, metadata.permissions());
+        }
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
         let _ = fs::remove_file(&temp);
-        return Err(err);
     }
-    Ok(())
+    result
 }
 
 fn with_file_lock<T>(
@@ -316,6 +333,10 @@ fn save_settings_merged_at(
         }
         if updated.sidebar_width != baseline.sidebar_width {
             merged.sidebar_width = updated.sidebar_width;
+            changed = true;
+        }
+        if updated.reverse_scroll != baseline.reverse_scroll {
+            merged.reverse_scroll = updated.reverse_scroll;
             changed = true;
         }
         if !changed {
@@ -528,6 +549,55 @@ mod tests {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert!(settings.sidebar_visible);
         assert_eq!(settings.sidebar_width, SIDEBAR_WIDTH_DEFAULT);
+        assert!(!settings.reverse_scroll);
+    }
+
+    #[test]
+    fn reverse_scroll_setting_round_trips_and_merges() {
+        let settings = Settings {
+            reverse_scroll: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert!(restored.reverse_scroll);
+
+        let dir = temp_dir("reverse-scroll-merge");
+        let path = settings_path_in(&dir);
+        let baseline = Settings::default();
+        let mut updated = baseline.clone();
+        updated.reverse_scroll = true;
+        save_settings_merged_at(&path, &updated, &baseline).unwrap();
+        assert!(load_settings_at(&path).reverse_scroll);
+    }
+
+    #[test]
+    fn write_atomic_replaces_contents_and_preserves_permissions() {
+        let dir = temp_dir("write-atomic");
+        let path = dir.join("book.md");
+        fs::write(&path, "old").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o640);
+        }
+        fs::set_permissions(&path, permissions).unwrap();
+        write_atomic(&path, b"new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        // No stray temp files are left behind.
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

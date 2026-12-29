@@ -28,6 +28,8 @@ pub struct ReaderLayout {
     pub chapters: Vec<ChapterRenderer>,
     pub offsets: Vec<f32>,
     pub heights: Vec<f32>,
+    /// Reverse scroll flow: the document's end is the reading start.
+    pub reverse: bool,
 }
 
 impl ReaderLayout {
@@ -74,6 +76,7 @@ impl ReaderLayout {
             chapters: Vec::with_capacity(chapter_count),
             offsets: Vec::with_capacity(chapter_count),
             heights: Vec::with_capacity(chapter_count),
+            reverse: false,
         }
     }
 
@@ -119,6 +122,38 @@ impl ReaderLayout {
         } else {
             index.min(count - 1)
         }
+    }
+
+    /// Reading position for a scroll offset. With `reverse`, the reading
+    /// start is the bottom of the document: scroll offset 0 is the end of the
+    /// last chapter and `max_scroll()` is the start of the first, so the
+    /// position is mapped through the mirrored offset. Positions are stored
+    /// in reading order, never in screen order.
+    pub fn position_at_reversed(&self, scroll_y: f32, reverse: bool) -> ReadingPosition {
+        let y = scroll_y.clamp(0.0, self.max_scroll());
+        let mapped = if reverse { self.max_scroll() - y } else { y };
+        self.position_at(mapped)
+    }
+
+    pub fn scroll_for_position_with(&self, position: &ReadingPosition, reverse: bool) -> f32 {
+        let y = self.scroll_for_position(position);
+        if reverse {
+            (self.max_scroll() - y).clamp(0.0, self.max_scroll())
+        } else {
+            y
+        }
+    }
+
+    /// Fraction read for the scroll offset: 0 at the reading start, 1 at the
+    /// end (or 1 when the document fits without scrolling).
+    pub fn progress_at(&self, scroll_y: f32, reverse: bool) -> f32 {
+        let max = self.max_scroll();
+        if max <= 0.0 {
+            return 1.0;
+        }
+        let y = scroll_y.clamp(0.0, max);
+        let read = if reverse { max - y } else { y };
+        (read / max).clamp(0.0, 1.0)
     }
 
     pub fn position_at(&self, scroll_y: f32) -> ReadingPosition {
@@ -197,10 +232,19 @@ impl ReaderLayout {
                     continue;
                 }
                 let image = self.chapters[chapter].render_slice(index)?;
+                // `y` is in the same coordinate space as the scroll offset:
+                // normal mode uses document coordinates, reverse mode counts
+                // from the document's end so the caller's `y - scroll_y`
+                // still places the slice correctly.
+                let y = if self.reverse {
+                    self.total_height - (top + height)
+                } else {
+                    top
+                };
                 out.push(PaintedSlice {
                     image,
                     x: 0.0,
-                    y: top,
+                    y,
                     width,
                     height,
                 });
@@ -209,16 +253,99 @@ impl ReaderLayout {
         Ok(out)
     }
 
+    pub fn set_reverse(&mut self, reverse: bool) {
+        if self.reverse != reverse {
+            self.reverse = reverse;
+            for chapter in self.chapters.iter_mut() {
+                chapter.clear_cached_slices();
+            }
+        }
+    }
+
+    /// Reading position (in reading order) for a reading-column point, given
+    /// the current screen `scroll_y` and whether reverse flow is active.
+    /// `y` is relative to the column viewport, in CSS px.
+    fn reading_document_y(&self, scroll_y: f32, y: f32, reverse: bool) -> f32 {
+        if reverse {
+            self.max_scroll() - (scroll_y + y)
+        } else {
+            scroll_y + y
+        }
+    }
+
     /// Link at a point in the reading column, using coordinates relative to
     /// the column's viewport (CSS px).
-    pub fn link_at(&self, scroll_y: f32, x: f32, y: f32) -> Option<String> {
+    pub fn link_at(&self, scroll_y: f32, x: f32, y: f32, reverse: bool) -> Option<String> {
         if self.chapters.is_empty() {
             return None;
         }
-        let document_y = scroll_y + y;
+        let document_y = self.reading_document_y(scroll_y, y, reverse);
         let chapter = self.chapter_at(document_y);
         let local_y = document_y - self.offsets[chapter];
         self.chapters[chapter].link_at(x, local_y)
+    }
+
+    /// Whether a checkbox sits at a point in the reading column (CSS px,
+    /// relative to the column viewport).
+    pub fn checkbox_at(&self, scroll_y: f32, x: f32, y: f32, reverse: bool) -> bool {
+        if self.chapters.is_empty() {
+            return false;
+        }
+        let document_y = self.reading_document_y(scroll_y, y, reverse);
+        let chapter = self.chapter_at(document_y);
+        let local_y = document_y - self.offsets[chapter];
+        self.chapters[chapter].checkbox_at(x, local_y)
+    }
+
+    /// Toggle the checkbox at a point. Returns `(chapter, checked, ordinal, states)`:
+    /// the chapter it lives in, its new checked state, its index in document
+    /// order across all chapters, and every checkbox's state in document
+    /// order. Returns `None` when there is no checkbox there.
+    pub fn toggle_checkbox_at(
+        &mut self,
+        scroll_y: f32,
+        x: f32,
+        y: f32,
+        reverse: bool,
+    ) -> Option<(usize, bool, usize, Vec<bool>)> {
+        if self.chapters.is_empty() {
+            return None;
+        }
+        let document_y = self.reading_document_y(scroll_y, y, reverse);
+        let chapter = self.chapter_at(document_y);
+        let local_y = document_y - self.offsets[chapter];
+        let (local_ordinal, checked) = self.chapters[chapter].toggle_checkbox_at(x, local_y)?;
+        let before: usize = self
+            .chapters
+            .iter()
+            .take(chapter)
+            .map(|renderer| renderer.checkbox_count())
+            .sum();
+        Some((chapter, checked, before + local_ordinal, self.checkbox_states()))
+    }
+
+    /// Checked state of every rendered checkbox, in document order.
+    pub fn checkbox_states(&self) -> Vec<bool> {
+        self.chapters
+            .iter()
+            .flat_map(|chapter| chapter.checkbox_states())
+            .collect()
+    }
+
+    /// Force the checkbox with the given document-order `ordinal` to
+    /// `checked` in the DOM. Returns the updated states, or `None` when the
+    /// ordinal does not exist.
+    pub fn apply_checkbox_state(&mut self, ordinal: usize, checked: bool) -> Option<Vec<bool>> {
+        let mut offset = 0usize;
+        for chapter in self.chapters.iter_mut() {
+            let count = chapter.checkbox_count();
+            if ordinal < offset + count {
+                chapter.set_checkbox_state_at(ordinal - offset, checked)?;
+                return Some(self.checkbox_states());
+            }
+            offset += count;
+        }
+        None
     }
 }
 
@@ -242,6 +369,7 @@ pub struct ReaderLayoutJob {
     next_chapter: usize,
     target_chapter: usize,
     pending: Option<ReaderLayout>,
+    reverse: bool,
 }
 
 impl ReaderLayoutJob {
@@ -270,6 +398,7 @@ impl ReaderLayoutJob {
             book,
             next_chapter: 0,
             target_chapter: target_chapter.min(chapter_count.saturating_sub(1)),
+            reverse: settings.reverse_scroll,
         }
     }
 
@@ -298,6 +427,7 @@ impl ReaderLayoutJob {
             book,
             next_chapter: start_chapter.min(chapter_count),
             target_chapter: 0,
+            reverse: settings.reverse_scroll,
         }
     }
 
@@ -358,6 +488,7 @@ impl ReaderLayoutJob {
             ));
         };
         layout.push_chapter(renderer);
+        layout.reverse = self.reverse;
         Ok(LayoutStep::Appended)
     }
 }
@@ -397,6 +528,7 @@ mod tests {
             chapters: Vec::new(),
             offsets: vec![0.0],
             heights,
+            reverse: false,
         }
     }
 
@@ -407,6 +539,36 @@ mod tests {
         assert_eq!(pos.chapter, 0);
         assert!((pos.fraction - 0.5).abs() < 0.001);
         assert!((layout.scroll_for_position(&pos) - 350.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn reversed_positions_mirror_the_scroll_offset() {
+        let layout = layout(1000.0, vec![1000.0], 300.0);
+        // max_scroll = 1000 - 300 = 700. Reversed: scroll 0 shows the end of
+        // the document (fraction 1.0), scroll 700 shows the start (0.0).
+        let end = layout.position_at_reversed(0.0, true);
+        assert_eq!(end.chapter, 0);
+        assert!((end.fraction - 1.0).abs() < 0.001);
+        let start = layout.position_at_reversed(700.0, true);
+        assert!((start.fraction - 0.0).abs() < 0.001);
+        assert!((layout.scroll_for_position_with(&end, true) - 0.0).abs() < 0.01);
+        assert!((layout.scroll_for_position_with(&start, true) - 700.0).abs() < 0.01);
+        // Progress: 0 at the reading start (bottom), 1 at the end (top).
+        assert!((layout.progress_at(700.0, true) - 0.0).abs() < 0.001);
+        assert!((layout.progress_at(0.0, true) - 1.0).abs() < 0.001);
+        assert!((layout.progress_at(350.0, true) - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn reversed_positions_work_across_chapters() {
+        let mut layout = layout(1000.0, vec![400.0, 600.0], 200.0);
+        layout.offsets = vec![0.0, 424.0];
+        layout.chapter_count = 2;
+        // max_scroll = 1000 - 200 = 800. Reversed scroll 0 -> document y 800,
+        // which is chapter 2 (offset 424..1000).
+        let pos = layout.position_at_reversed(0.0, true);
+        assert_eq!(pos.chapter, 1);
+        assert!((layout.scroll_for_position_with(&pos, true) - 0.0).abs() < 0.01);
     }
 
     fn mini_book() -> Arc<Book> {

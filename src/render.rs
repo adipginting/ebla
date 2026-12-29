@@ -201,6 +201,115 @@ impl ChapterRenderer {
         }
         None
     }
+
+    /// Node ids of every `<input type="checkbox">` in this document, in
+    /// document (tree) order.
+    fn checkbox_nodes(&self) -> Vec<blitz_dom::NodeId> {
+        let mut nodes = Vec::new();
+        let mut stack = vec![self.doc.root_node().id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.doc.get_node(id) else {
+                continue;
+            };
+            if let Some(element) = node.element_data()
+                && element.name.local == blitz_dom::local_name!("input")
+                && element.attrs.iter().any(|attr| {
+                    attr.name.local == blitz_dom::local_name!("type")
+                        && attr.value.eq_ignore_ascii_case("checkbox")
+                })
+            {
+                nodes.push(id);
+            }
+            for child in node.children.iter().rev() {
+                stack.push(*child);
+            }
+        }
+        nodes
+    }
+
+    pub fn checkbox_count(&self) -> usize {
+        self.checkbox_nodes().len()
+    }
+
+    pub fn checkbox_states(&self) -> Vec<bool> {
+        self.checkbox_nodes()
+            .into_iter()
+            .filter_map(|id| {
+                self.doc
+                    .get_node(id)?
+                    .element_data()?
+                    .checkbox_input_checked()
+            })
+            .collect()
+    }
+
+    fn checkbox_node_at(&self, x: f32, y: f32) -> Option<blitz_dom::NodeId> {
+        let hit = self.doc.hit(x, y)?;
+        let mut node_id = Some(hit.node_id);
+        while let Some(id) = node_id {
+            let node = self.doc.get_node(id)?;
+            if let Some(element) = node.element_data()
+                && element.name.local == blitz_dom::local_name!("input")
+                && element.attrs.iter().any(|attr| {
+                    attr.name.local == blitz_dom::local_name!("type")
+                        && attr.value.eq_ignore_ascii_case("checkbox")
+                })
+            {
+                return Some(id);
+            }
+            node_id = node.parent;
+        }
+        None
+    }
+
+    /// Whether there is an interactive checkbox under a point (unscrolled
+    /// document coordinates, CSS px).
+    pub fn checkbox_at(&self, x: f32, y: f32) -> bool {
+        self.checkbox_node_at(x, y).is_some()
+    }
+
+    fn set_checkbox_node_checked(&mut self, id: blitz_dom::NodeId, checked: bool) {
+        self.doc
+            .snapshot_node_and(id, stylo_dom::ElementState::CHECKED, |node| {
+                if let Some(element) = node.element_data_mut() {
+                    element.set_checkbox_input_checked(checked);
+                    node.mark_ancestors_dirty();
+                }
+            });
+        settle(&mut self.doc);
+        self.slices.clear();
+    }
+
+    /// Index (in document order) of the checkbox under a point.
+    pub fn checkbox_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        let id = self.checkbox_node_at(x, y)?;
+        self.checkbox_nodes().iter().position(|node| *node == id)
+    }
+
+    /// Toggle the checkbox under a point. Returns `(ordinal, new_checked)`,
+    /// or `None` when the point is not over a checkbox.
+    pub fn toggle_checkbox_at(&mut self, x: f32, y: f32) -> Option<(usize, bool)> {
+        let id = self.checkbox_node_at(x, y)?;
+        let nodes = self.checkbox_nodes();
+        let ordinal = nodes.iter().position(|node| *node == id)?;
+        let current = self
+            .doc
+            .get_node(id)?
+            .element_data()?
+            .checkbox_input_checked()
+            .unwrap_or(false);
+        let checked = !current;
+        self.set_checkbox_node_checked(id, checked);
+        Some((ordinal, checked))
+    }
+
+    /// Force the checkbox at document-order `ordinal` to `checked` in the
+    /// DOM without re-parsing. Returns `None` when the ordinal does not exist.
+    pub fn set_checkbox_state_at(&mut self, ordinal: usize, checked: bool) -> Option<bool> {
+        let id = *self.checkbox_nodes().get(ordinal)?;
+        self.set_checkbox_node_checked(id, checked);
+        Some(checked)
+    }
 }
 
 fn settle(doc: &mut HtmlDocument) {
@@ -299,6 +408,33 @@ mod tests {
         let renderer = renderer(html);
         let link = renderer.link_at(5.0, 5.0).expect("link under the pointer");
         assert_eq!(link, "https://ebla.local/1/chapter2.xhtml#two");
+    }
+
+    #[test]
+    fn checkbox_states_and_hit_testing() {
+        let html = "<html><body style='margin:0'><p style='margin:0'><input type='checkbox' style='display:block;width:20px;height:20px'> task</p></body></html>";
+        let mut renderer = renderer(html);
+        assert_eq!(renderer.checkbox_count(), 1);
+        assert_eq!(renderer.checkbox_states(), vec![false]);
+        assert_eq!(renderer.checkbox_index_at(4.0, 4.0), Some(0));
+        assert!(renderer.checkbox_at(4.0, 4.0));
+        assert_eq!(renderer.toggle_checkbox_at(4.0, 4.0), Some((0, true)));
+        assert_eq!(renderer.checkbox_states(), vec![true]);
+        assert_eq!(renderer.set_checkbox_state_at(0, false), Some(false));
+        assert_eq!(renderer.checkbox_states(), vec![false]);
+        assert_eq!(renderer.toggle_checkbox_at(200.0, 250.0), None);
+    }
+
+    #[test]
+    fn checkboxes_are_indexed_in_document_order() {
+        let html = "<html><body style='margin:0'><p style='margin:0'><input type='checkbox' style='display:block;width:20px;height:20px'> one</p><p style='margin:0'><input type='checkbox' style='display:block;width:20px;height:20px'> two</p></body></html>";
+        let mut renderer = renderer(html);
+        assert_eq!(renderer.checkbox_count(), 2);
+        assert_eq!(renderer.checkbox_states(), vec![false, false]);
+        assert_eq!(renderer.toggle_checkbox_at(4.0, 4.0), Some((0, true)));
+        assert_eq!(renderer.checkbox_states(), vec![true, false]);
+        assert_eq!(renderer.set_checkbox_state_at(1, true), Some(true));
+        assert_eq!(renderer.checkbox_states(), vec![true, true]);
     }
 
     /// Diagnostic for the paint-bridge decision in `docs/paint-bridge-spike.md`.

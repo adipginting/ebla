@@ -10,6 +10,7 @@ use rbook::epub::rewrite::{EpubRewriteOptions, PathRewrite};
 use url::Url;
 
 use crate::markdown;
+use crate::markdown::toggle_task_checkbox_in;
 
 pub const BOOK_HOST: &str = "ebla.local";
 
@@ -132,6 +133,31 @@ impl Book {
             toc,
             resources,
         })
+    }
+
+    pub fn is_markdown(&self) -> bool {
+        matches!(self.format, Format::Markdown { .. })
+    }
+
+    /// For Markdown books, toggle the checkbox rendered (in document order)
+    /// at `ordinal` in the source file and return the rewritten source.
+    /// EPUB books are read-only and return `None`.
+    pub fn toggle_task_checkbox(
+        &self,
+        ordinal: usize,
+        checked: bool,
+    ) -> Option<Result<String, BookError>> {
+        if !self.is_markdown() {
+            return None;
+        }
+        Some((|| {
+            let source = fs::read_to_string(&self.path).map_err(|source| BookError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+            toggle_task_checkbox_in(&source, ordinal, checked)
+                .map_err(BookError::Content)
+        })())
     }
 
     fn load_epub(path: &Path, id: u64) -> Result<Self, BookError> {

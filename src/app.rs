@@ -66,6 +66,13 @@ struct OpenTab {
     layout_key: Option<LayoutKey>,
     position: ReadingPosition,
     render_error: Option<String>,
+    /// Checked state of every rendered task-list checkbox, in document order
+    /// (single chapter for Markdown), as last rendered.
+    checkbox_states: Vec<bool>,
+    /// Pending checked-state overrides that have not yet been written to the
+    /// source file, keyed by checkbox ordinal. Reapplied after re-renders so
+    /// a failed write never silently reverts the view.
+    pending_checkboxes: std::collections::BTreeMap<usize, bool>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -75,6 +82,7 @@ struct LayoutKey {
     scale_bits: u32,
     dark: bool,
     css: String,
+    reverse: bool,
 }
 
 struct ActiveLayoutJob {
@@ -117,6 +125,7 @@ enum FocusTarget {
     LineHeightUp,
     ColumnWidthDown,
     ColumnWidthUp,
+    ReverseScrollToggle,
     SidebarWidthDown,
     SidebarWidthUp,
     ResetSidebar,
@@ -140,6 +149,7 @@ impl FocusTarget {
                 | FocusTarget::LineHeightUp
                 | FocusTarget::ColumnWidthDown
                 | FocusTarget::ColumnWidthUp
+                | FocusTarget::ReverseScrollToggle
                 | FocusTarget::SidebarWidthDown
                 | FocusTarget::SidebarWidthUp
                 | FocusTarget::ResetSidebar
@@ -284,6 +294,8 @@ impl EblaApp {
                 layout_key: None,
                 position,
                 render_error: None,
+                checkbox_states: Vec::new(),
+                pending_checkboxes: std::collections::BTreeMap::new(),
             });
             if saved_active == Some(saved_index) {
                 restored_active = Some(app.tabs.len() - 1);
@@ -291,12 +303,11 @@ impl EblaApp {
         }
         app.active = restored_active.or_else(|| (!app.tabs.is_empty()).then_some(0));
         if let Some(index) = app.active {
-            app.scroll_y = app
-                .tabs
-                .get(index)
-                .and_then(|tab| tab.layout.as_ref())
-                .map(|layout| layout.scroll_for_position(&app.tabs[index].position))
-                .unwrap_or(0.0);
+            app.scroll_y = Self::scroll_y_for_position(
+                app.tabs[index].layout.as_ref(),
+                &app.tabs[index].position,
+                app.settings.reverse_scroll,
+            );
         }
 
         for path in cli_paths {
@@ -345,6 +356,8 @@ impl EblaApp {
                     layout_key: None,
                     position,
                     render_error: None,
+                    checkbox_states: Vec::new(),
+                    pending_checkboxes: std::collections::BTreeMap::new(),
                 });
                 if activate {
                     if self.active != Some(index) {
@@ -373,12 +386,11 @@ impl EblaApp {
         }
         self.sync_active_position();
         self.active = Some(index);
-        self.scroll_y = self
-            .tabs
-            .get(index)
-            .and_then(|tab| tab.layout.as_ref())
-            .map(|layout| layout.scroll_for_position(&self.tabs[index].position))
-            .unwrap_or(0.0);
+        self.scroll_y = Self::scroll_y_for_position(
+            self.tabs.get(index).and_then(|tab| tab.layout.as_ref()),
+            &self.tabs[index].position,
+            self.settings.reverse_scroll,
+        );
         self.error = None;
         self.save_state_now();
         cx.notify();
@@ -411,12 +423,11 @@ impl EblaApp {
                 } else {
                     let next = index.min(self.tabs.len() - 1);
                     self.active = Some(next);
-                    self.scroll_y = self
-                        .tabs
-                        .get(next)
-                        .and_then(|tab| tab.layout.as_ref())
-                        .map(|layout| layout.scroll_for_position(&self.tabs[next].position))
-                        .unwrap_or(0.0);
+                    self.scroll_y = Self::scroll_y_for_position(
+                        self.tabs.get(next).and_then(|tab| tab.layout.as_ref()),
+                        &self.tabs[next].position,
+                        self.settings.reverse_scroll,
+                    );
                 }
             }
             Some(active) if active > index => {
@@ -464,7 +475,7 @@ impl EblaApp {
         let Some(layout) = tab.layout.as_ref() else {
             return;
         };
-        let position = layout.position_at(self.scroll_y);
+        let position = layout.position_at_reversed(self.scroll_y, self.settings.reverse_scroll);
         let path_key = tab.path_key.clone();
         if let Some(job) = self.layout_job.as_mut() {
             job.job.raise_target(position.chapter);
@@ -528,10 +539,11 @@ impl EblaApp {
             FocusTarget::FontSizeDown | FocusTarget::FontSizeUp => Some(2),
             FocusTarget::LineHeightDown | FocusTarget::LineHeightUp => Some(3),
             FocusTarget::ColumnWidthDown | FocusTarget::ColumnWidthUp => Some(4),
+            FocusTarget::ReverseScrollToggle => Some(5),
             FocusTarget::SidebarWidthDown
             | FocusTarget::SidebarWidthUp
-            | FocusTarget::ResetSidebar => Some(5),
-            FocusTarget::ResetAppearance => Some(6),
+            | FocusTarget::ResetSidebar => Some(6),
+            FocusTarget::ResetAppearance => Some(7),
             _ => None,
         }
     }
@@ -564,6 +576,7 @@ impl EblaApp {
             targets.push(FocusTarget::LineHeightUp);
             targets.push(FocusTarget::ColumnWidthDown);
             targets.push(FocusTarget::ColumnWidthUp);
+            targets.push(FocusTarget::ReverseScrollToggle);
             targets.push(FocusTarget::SidebarWidthDown);
             targets.push(FocusTarget::SidebarWidthUp);
             targets.push(FocusTarget::ResetSidebar);
@@ -727,6 +740,7 @@ impl EblaApp {
             FocusTarget::LineHeightUp => self.adjust_line_height(0.05, cx),
             FocusTarget::ColumnWidthDown => self.adjust_column_width(-40.0, cx),
             FocusTarget::ColumnWidthUp => self.adjust_column_width(40.0, cx),
+            FocusTarget::ReverseScrollToggle => self.toggle_reverse_scroll(cx),
             FocusTarget::SidebarWidthDown => {
                 self.adjust_sidebar_width(-SIDEBAR_WIDTH_STEP, cx);
             }
@@ -829,6 +843,7 @@ impl EblaApp {
             scale_bits: scale.to_bits(),
             dark,
             css,
+            reverse: self.settings.reverse_scroll,
         };
         let tab_id = tab.book.id;
         let target_chapter = tab.position.chapter;
@@ -979,12 +994,23 @@ impl EblaApp {
                 Ok(LayoutStep::Installed) => {
                     tab.layout_key = Some(key.clone());
                     tab.render_error = None;
-                    install_scroll = Some(
-                        tab.layout
-                            .as_ref()
-                            .map(|layout| layout.scroll_for_position(&tab.position))
-                            .unwrap_or(0.0),
-                    );
+                    if let Some(layout) = tab.layout.as_mut() {
+                        layout.set_reverse(self.settings.reverse_scroll);
+                    }
+                    // The freshly parsed book already carries the persisted
+                    // checkbox states; the DOM toggle and the source write
+                    // happen together, so the installed layout is authoritative.
+                    tab.pending_checkboxes.clear();
+                    tab.checkbox_states = tab
+                        .layout
+                        .as_ref()
+                        .map(|layout| layout.checkbox_states())
+                        .unwrap_or_default();
+                    install_scroll = Some(Self::scroll_y_for_position(
+                        tab.layout.as_ref(),
+                        &tab.position,
+                        self.settings.reverse_scroll,
+                    ));
                 }
                 Ok(LayoutStep::Appended) | Ok(LayoutStep::Pending) | Ok(LayoutStep::Complete) => {
                 }
@@ -1029,6 +1055,7 @@ impl EblaApp {
             self.pending_scroll = None;
             return;
         }
+        let reverse = self.settings.reverse_scroll;
         let target = {
             let Some(layout) = tab.layout.as_ref() else {
                 return;
@@ -1045,7 +1072,14 @@ impl EblaApp {
                 .as_deref()
                 .and_then(|anchor| layout.anchor_offset(pending.chapter, anchor))
                 .unwrap_or(0.0);
-            layout.offsets[pending.chapter] + local
+            // Anchor offsets are in reading order; mirror them into the
+            // screen scroll offset in reverse mode.
+            let document_y = layout.offsets[pending.chapter] + local;
+            if reverse {
+                (layout.max_scroll() - document_y).clamp(0.0, layout.max_scroll())
+            } else {
+                document_y
+            }
         };
         self.pending_scroll = None;
         self.set_scroll_y(target, cx);
@@ -1164,6 +1198,42 @@ impl EblaApp {
         self.settings.theme = theme;
         self.save_settings();
         cx.notify();
+    }
+
+    fn toggle_reverse_scroll(&mut self, cx: &mut Context<Self>) {
+        // Preserve the reading position across the view flip: the stored
+        // position is in reading order, the screen offset is mirrored.
+        let position_before = self.active.and_then(|index| {
+            let tab = self.tabs.get(index)?;
+            let layout = tab.layout.as_ref()?;
+            Some(layout.position_at_reversed(self.scroll_y, self.settings.reverse_scroll))
+        });
+        self.settings.reverse_scroll = !self.settings.reverse_scroll;
+        if let Some(position) = position_before
+            && let Some(index) = self.active
+            && let Some(layout) = self.tabs.get(index).and_then(|tab| tab.layout.as_ref())
+        {
+            self.scroll_y = layout.scroll_for_position_with(&position, self.settings.reverse_scroll);
+        }
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Screen scroll delta for a reading-direction delta (positive = forward).
+    fn scroll_direction(&self) -> f32 {
+        if self.settings.reverse_scroll { -1.0 } else { 1.0 }
+    }
+
+    /// Screen scroll offset for a stored reading position, respecting the
+    /// reverse-scroll view mode. A missing layout (not built yet) yields 0.
+    fn scroll_y_for_position(
+        layout: Option<&ReaderLayout>,
+        position: &ReadingPosition,
+        reverse: bool,
+    ) -> f32 {
+        layout
+            .map(|layout| layout.scroll_for_position_with(position, reverse))
+            .unwrap_or(0.0)
     }
 
     fn choose_font(&mut self, family: Option<String>, cx: &mut Context<Self>) {
@@ -1425,7 +1495,8 @@ impl EblaApp {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(window.line_height()).y.as_f32();
+        let raw = event.delta.pixel_delta(window.line_height()).y.as_f32();
+        let delta = raw * self.scroll_direction();
         if self.scroll_by(delta) {
             self.sync_active_position();
             self.touch_active_position();
@@ -1453,6 +1524,20 @@ impl EblaApp {
         {
             return;
         }
+        let reverse = self.settings.reverse_scroll;
+        let checkbox = self.active.and_then(|index| {
+            let tab = self.tabs.get_mut(index)?;
+            let layout = tab.layout.as_mut()?;
+            let toggled = layout.toggle_checkbox_at(self.scroll_y, local_x, local_y, reverse);
+            if let Some((_, _, _, states)) = &toggled {
+                tab.checkbox_states = states.clone();
+            }
+            toggled.map(|(_, checked, ordinal, _)| (index, ordinal, checked))
+        });
+        if let Some((index, ordinal, checked)) = checkbox {
+            self.write_checkbox_toggle(index, ordinal, checked, cx);
+            return;
+        }
         let link = {
             let Some(index) = self.active else {
                 return;
@@ -1463,10 +1548,86 @@ impl EblaApp {
             let Some(layout) = tab.layout.as_ref() else {
                 return;
             };
-            layout.link_at(self.scroll_y, local_x, local_y)
+            let reverse = self.settings.reverse_scroll;
+            layout.link_at(self.scroll_y, local_x, local_y, reverse)
         };
         if let Some(link) = link {
             self.follow_link(&link, cx);
+        }
+    }
+
+    /// Persist a checkbox toggle to the Markdown source. The in-memory view
+    /// already reflects the new state; on write or mapping failure the state
+    /// is reverted and the error is shown. On success the book is reloaded so
+    /// the rendered HTML (checked attributes, TOC) matches the file again.
+    fn write_checkbox_toggle(
+        &mut self,
+        index: usize,
+        ordinal: usize,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if !tab.book.is_markdown() {
+            return;
+        }
+        let path = tab.book.path.clone();
+        let updated = match tab.book.toggle_task_checkbox(ordinal, checked) {
+            Some(Ok(source)) => source,
+            Some(Err(err)) => {
+                self.revert_checkbox(index, ordinal, !checked);
+                self.error = Some(err.to_string());
+                cx.notify();
+                return;
+            }
+            None => {
+                self.revert_checkbox(index, ordinal, !checked);
+                return;
+            }
+        };
+        if let Err(err) = crate::state::write_atomic(&path, updated.as_bytes()) {
+            self.revert_checkbox(index, ordinal, !checked);
+            self.error = Some(format!("could not save {}: {err}", path.display()));
+            cx.notify();
+            return;
+        }
+        self.sync_active_position();
+        let reloaded = match self.tabs.get(index) {
+            Some(tab) => match Book::load(&path, tab.book.id) {
+                Ok(book) => Some(Arc::new(book)),
+                Err(err) => {
+                    self.error = Some(err.to_string());
+                    None
+                }
+            },
+            None => None,
+        };
+        let Some(book) = reloaded else {
+            // Keep the old book and rendered state; the error explains why.
+            cx.notify();
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.book = book;
+            tab.layout = None;
+            tab.layout_key = None;
+            tab.render_error = None;
+            tab.pending_checkboxes.clear();
+            tab.checkbox_states = Vec::new();
+        }
+        cx.notify();
+    }
+
+    fn revert_checkbox(&mut self, index: usize, ordinal: usize, checked: bool) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        if let Some(layout) = tab.layout.as_mut()
+            && let Some(states) = layout.apply_checkbox_state(ordinal, checked)
+        {
+            tab.checkbox_states = states;
         }
     }
 
@@ -1531,6 +1692,7 @@ impl EblaApp {
     }
 
     fn jump_to_toc(&mut self, entry_index: usize, cx: &mut Context<Self>) {
+        let reverse = self.settings.reverse_scroll;
         let (tab_id, chapter, anchor, target) = {
             let Some(index) = self.active else {
                 return;
@@ -1554,7 +1716,12 @@ impl EblaApp {
                         .as_deref()
                         .and_then(|fragment| layout.anchor_offset(entry.chapter, fragment))
                         .unwrap_or(0.0);
-                    layout.offsets[entry.chapter] + local
+                    let document_y = layout.offsets[entry.chapter] + local;
+                    if reverse {
+                        (layout.max_scroll() - document_y).clamp(0.0, layout.max_scroll())
+                    } else {
+                        document_y
+                    }
                 });
             (tab.book.id, entry.chapter, anchor, target)
         };
@@ -1578,7 +1745,9 @@ impl EblaApp {
         if chapter >= layout.offsets.len() {
             return None;
         }
-        let local = (self.scroll_y - layout.offsets[chapter]).max(0.0);
+        // `tab.position` is in reading order, so the chapter-relative offset
+        // is a reading-order offset regardless of the reverse view mode.
+        let local = (layout.scroll_for_position(&tab.position) - layout.offsets[chapter]).max(0.0);
         let mut best: Option<(usize, f32)> = None;
         for (entry_index, entry) in tab.book.toc.iter().enumerate() {
             if entry.chapter != chapter {
@@ -1753,7 +1922,7 @@ impl EblaApp {
         cx: &mut Context<Self>,
     ) {
         let height = (window.viewport_size().height.as_f32() - TAB_HEIGHT).max(1.0);
-        if self.scroll_by(height * 0.85) {
+        if self.scroll_by(height * 0.85 * self.scroll_direction()) {
             self.sync_active_position();
             self.touch_active_position();
             self.maybe_save_state();
@@ -1763,7 +1932,7 @@ impl EblaApp {
 
     fn page_up_action(&mut self, _: &ScrollPageUp, window: &mut Window, cx: &mut Context<Self>) {
         let height = (window.viewport_size().height.as_f32() - TAB_HEIGHT).max(1.0);
-        if self.scroll_by(-height * 0.85) {
+        if self.scroll_by(-height * 0.85 * self.scroll_direction()) {
             self.sync_active_position();
             self.touch_active_position();
             self.maybe_save_state();
@@ -1772,13 +1941,18 @@ impl EblaApp {
     }
 
     fn scroll_top_action(&mut self, _: &ScrollTop, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.scroll_by(f32::MIN / 2.0) {
-            self.scroll_y = 0.0;
-            self.sync_active_position();
-            self.touch_active_position();
-            self.maybe_save_state();
-            cx.notify();
-        }
+        // "Top" is the reading start. With reversed scrolling the start is
+        // the bottom of the layout, so the shortcut follows the flow.
+        let target = if self.settings.reverse_scroll {
+            self.active
+                .and_then(|index| self.tabs.get(index))
+                .and_then(|tab| tab.layout.as_ref())
+                .map(ReaderLayout::max_scroll)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        self.set_scroll_y(target, cx);
     }
 
     fn scroll_bottom_action(
@@ -1787,13 +1961,16 @@ impl EblaApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let max = self
-            .active
-            .and_then(|index| self.tabs.get(index))
-            .and_then(|tab| tab.layout.as_ref())
-            .map(ReaderLayout::max_scroll)
-            .unwrap_or(0.0);
-        self.set_scroll_y(max, cx);
+        let target = if self.settings.reverse_scroll {
+            0.0
+        } else {
+            self.active
+                .and_then(|index| self.tabs.get(index))
+                .and_then(|tab| tab.layout.as_ref())
+                .map(ReaderLayout::max_scroll)
+                .unwrap_or(0.0)
+        };
+        self.set_scroll_y(target, cx);
     }
 
     fn brand_icon(&self, size: f32) -> AnyElement {
@@ -2239,11 +2416,12 @@ impl EblaApp {
                 let mask = ContentMask { bounds };
                 window.with_content_mask(Some(mask), |window| {
                     for slice in &slices {
+                        // `slice.y` is the mirrored screen offset: in normal
+                        // mode it is the document position, in reverse mode
+                        // the distance from the document's end.
+                        let top = slice.y - scroll_y;
                         let image_bounds = Bounds::new(
-                            point(
-                                bounds.left() + px(slice.x),
-                                bounds.top() + px(slice.y - scroll_y),
-                            ),
+                            point(bounds.left() + px(slice.x), bounds.top() + px(top)),
                             size(px(slice.width), px(slice.height)),
                         );
                         let _ = window.paint_image(
@@ -2556,6 +2734,15 @@ impl EblaApp {
                 this.adjust_column_width(40.0, cx);
             }),
         );
+        let reverse_scroll_row = toggle_row(
+            "Reverse scroll",
+            self.settings.reverse_scroll,
+            palette,
+            self.focus_target == Some(FocusTarget::ReverseScrollToggle),
+            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.toggle_reverse_scroll(cx);
+            }),
+        );
         let sidebar_width_row = numeric_row(
             "Width",
             format!("{:.0} px", self.settings.sidebar_width),
@@ -2650,6 +2837,14 @@ impl EblaApp {
                     .child(font_size_row)
                     .child(line_height_row)
                     .child(column_width_row)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(section_label("Scrolling"))
+                            .child(reverse_scroll_row),
+                    )
                     .child(
                         div()
                             .flex()
@@ -2793,12 +2988,10 @@ impl Render for EblaApp {
                 if active_layout_is_stale {
                     layout_loading = true;
                 } else if let Some(layout) = tab.layout.as_mut() {
-                    let max_scroll = layout.max_scroll();
-                    let percent = if max_scroll > 0.0 {
-                        ((self.scroll_y / max_scroll).clamp(0.0, 1.0) * 100.0).round() as i32
-                    } else {
-                        100
-                    };
+                    let percent = (layout
+                        .progress_at(self.scroll_y, self.settings.reverse_scroll)
+                        * 100.0)
+                        .round() as i32;
                     if layout.is_complete() {
                         progress = Some(percent);
                     }
@@ -3101,6 +3294,49 @@ fn numeric_row(
         )
 }
 
+fn toggle_row(
+    label: &'static str,
+    on: bool,
+    palette: Palette,
+    focused: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id("reverse-scroll-toggle")
+        .debug_selector(|| "reverse-scroll-toggle".to_string())
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .h(px(36.0))
+        .px(px(12.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(if on { palette.primary } else { palette.outline })
+        .bg(if on {
+            palette.primary_container
+        } else {
+            palette.surface_container
+        })
+        .when(focused, |style| style.shadow(focus_shadow(palette)))
+        .text_color(if on {
+            palette.on_primary_container
+        } else {
+            palette.on_surface
+        })
+        .text_size(px(14.0))
+        .cursor_pointer()
+        .hover(|style| {
+            style
+                .bg(palette.primary_container)
+                .text_color(palette.on_primary_container)
+        })
+        .on_click(on_click)
+        .child(label)
+        .child(div().text_size(px(13.0)).child(if on { "On" } else { "Off" }))
+}
+
 fn focus_shadow(palette: Palette) -> Vec<BoxShadow> {
     vec![
         BoxShadow::new(px(0.0), px(0.0), palette.on_surface.into())
@@ -3256,6 +3492,27 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         assert!(!app.read_with(&vcx, |app, _| app.settings_open));
+    }
+
+    #[gpui::test]
+    async fn reverse_scroll_toggle_is_available_in_appearance(cx: &mut TestAppContext) {
+        cx.update(|cx| bind_keybindings(cx));
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            820.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        app.update(&mut vcx, |app, cx| app.toggle_settings_panel(false, cx));
+        vcx.run_until_parked();
+        assert!(!app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
+        let row = vcx
+            .debug_bounds("reverse-scroll-toggle")
+            .expect("reverse scroll toggle should be laid out");
+        vcx.simulate_click(row.center(), Modifiers::default());
+        vcx.run_until_parked();
+        assert!(app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
     }
 
     #[gpui::test]
@@ -3698,6 +3955,105 @@ mod tests {
         }
         let after = app.read_with(&vcx, |app, _| app.scroll_y);
         assert_ne!(before, after, "wheel event did not scroll the reader");
+    }
+
+    #[gpui::test]
+    async fn reverse_scroll_preserves_reading_position_and_mirrors_progress(
+        cx: &mut TestAppContext,
+    ) {
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            420.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        app.update(&mut vcx, |app, cx| {
+            app.settings.reverse_scroll = true;
+            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
+        });
+        cx.run_until_parked();
+        // At the reading start with reversed flow, the screen scroll offset
+        // is the bottom of the layout and progress is 0%.
+        let max = app.read_with(&vcx, |app, _| {
+            app.tabs[0].layout.as_ref().map(|layout| layout.max_scroll()).unwrap_or(0.0)
+        });
+        if max > 0.0 {
+            app.update(&mut vcx, |app, cx| app.set_scroll_y(max, cx));
+            let position = app.read_with(&vcx, |app, _| app.tabs[0].position);
+            assert_eq!(position.chapter, 0);
+            let progress = app.read_with(&vcx, |app, _| {
+                app.tabs[0]
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.progress_at(app.scroll_y, true))
+                    .unwrap_or(-1.0)
+            });
+            assert!(progress < 0.01, "reading start should be 0% progress, got {progress}");
+        }
+    }
+
+    #[gpui::test]
+    async fn toggling_reverse_scroll_mirrors_the_offset(cx: &mut TestAppContext) {
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            420.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        let before = app.read_with(&vcx, |app, _| {
+            let layout = app.tabs[0].layout.as_ref()?;
+            Some(layout.position_at_reversed(app.scroll_y, app.settings.reverse_scroll))
+        });
+        app.update(&mut vcx, |app, cx| app.toggle_reverse_scroll(cx));
+        assert!(app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
+        let after = app.read_with(&vcx, |app, _| {
+            let layout = app.tabs[0].layout.as_ref()?;
+            Some(layout.position_at_reversed(app.scroll_y, app.settings.reverse_scroll))
+        });
+        if let (Some(before), Some(after)) = (before, after) {
+            assert_eq!(before.chapter, after.chapter);
+            assert!(
+                (before.fraction - after.fraction).abs() < 0.01,
+                "reading position changed across the view flip: {before:?} -> {after:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn clicking_a_checkbox_toggles_it_and_rewrites_the_source(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!(
+            "ebla-checkbox-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tasks.md");
+        std::fs::write(&path, "# Tasks\n\n- [ ] first\n- [x] second\n").unwrap();
+
+        let (mut vcx, app) = window_with(cx, AppState::default(), 420.0, Some(path.clone())).await;
+        app.update(&mut vcx, |app, cx| {
+            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
+        });
+        cx.run_until_parked();
+        let (count, states) = app.read_with(&vcx, |app, _| {
+            let layout = app.tabs[0].layout.as_ref().unwrap();
+            (layout.chapters[0].checkbox_count(), app.tabs[0].checkbox_states.clone())
+        });
+        assert_eq!(count, 2);
+        assert_eq!(states, vec![false, true]);
+
+        // Drive the same update a click performs: rewrite the source, reload.
+        app.update(&mut vcx, |app, cx| app.write_checkbox_toggle(0, 0, true, cx));
+        cx.run_until_parked();
+        cx.run_until_parked();
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(source, "# Tasks\n\n- [x] first\n- [x] second\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

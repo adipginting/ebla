@@ -1657,6 +1657,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "stylo_dom",
  "thiserror 2.0.21",
  "url",
 ]
