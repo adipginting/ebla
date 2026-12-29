@@ -15,6 +15,13 @@ browser engine, and no JavaScript.
 
 - **Formats:** GFM Markdown (tables, task lists, strikethrough, autolinks, footnotes, raw HTML)
   and reflowable EPUB 2/3, including images and SVG.
+- **Interactive task lists:** clicking a task-list checkbox in a Markdown document toggles it
+  and rewrites the corresponding `- [ ]` / `- [x]` in the source file atomically (the one
+  edit exception to read-only v1). EPUB books stay read-only. Checkboxes are centered against
+  their line in the reader stylesheet.
+- **Reverse scroll:** Appearance ▸ Scrolling ▸ Reverse scroll inverts the scroll flow (wheel,
+  PageUp/PageDown, Home/End) so the document's end is the reading start. Progress, the TOC,
+  restored reading positions, link clicks, and checkbox clicks all map symmetrically to it.
 - **Reading:** continuous vertical scrolling in a measured column; one window with a tab strip
   that reorders by drag; a TOC sidebar that can be hidden or widened; percentage progress.
 - **Opening:** file picker, drag-and-drop, and CLI paths; a welcome screen with recent files;
@@ -45,6 +52,22 @@ browser engine, and no JavaScript.
 - **Packaging:** a readable local `.deb` flow installs the binary, desktop launcher, icons, and
   license notices system-wide. It is a native-architecture convenience package, not a signed
   distribution artifact.
+
+### Narrow editing exception and reverse scroll (v1.1)
+
+Read-only remains the rule; the exceptions are explicit and narrow:
+
+- **Task-list toggling** rewrites only the checkbox state character (`[ ]` ↔ `[x]`, upper-case
+  `[X]` preserved as checked and rewritten to `[x]`/`[ ]` on toggle) in a Markdown file via an
+  atomic temp-file rename. The checkbox DOM is hit-tested through Blitz; the source line is
+  located by scanning list markers in document order (fenced code, thematic breaks, and
+  blockquotes are handled). A failed write reverts the view and shows the error banner. Only
+  Markdown is toggled; EPUB is read-only.
+- **Reverse scroll** (`settings.json` field `reverse_scroll`, default `false`) is a view mode:
+  the scroll offset counts from the document's end and progress is 0 at the reading start.
+  Stored reading positions remain in reading order, so toggling the mode keeps the same place.
+  The Appearance panel has a Scrolling row; the keyboard PageUp/PageDown and Home/End keys and
+  TOC jumps follow the flow. Document content order is unchanged (top-down).
 
 Out of scope for v1 (per REQUIREMENTS.md): DRM, fixed-layout/comic EPUBs, audio/video, other
 formats, search, bookmarks, annotations, selection/copy, pagination, math rendering, sepia,
