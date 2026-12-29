@@ -19,6 +19,10 @@ browser engine, and no JavaScript.
   and rewrites the corresponding `- [ ]` / `- [x]` in the source file atomically (the one
   edit exception to read-only v1). EPUB books stay read-only. Checkboxes are centered against
   their line in the reader stylesheet.
+- **Natural scroll:** Appearance ▸ Scrolling ▸ Natural scroll makes a physical mouse wheel
+  follow the natural-scrolling convention: rolling the wheel away from you (up) moves the page
+  up to reveal content lower down, and pulling the wheel toward you (down) moves the page down.
+  It inverts only the pointer wheel delta and is independent of the view mode.
 - **Reverse scroll:** Appearance ▸ Scrolling ▸ Reverse scroll inverts the scroll flow (wheel,
   PageUp/PageDown, Home/End) so the document's end is the reading start. Progress, the TOC,
   restored reading positions, link clicks, and checkbox clicks all map symmetrically to it.
@@ -63,11 +67,16 @@ Read-only remains the rule; the exceptions are explicit and narrow:
   located by scanning list markers in document order (fenced code, thematic breaks, and
   blockquotes are handled). A failed write reverts the view and shows the error banner. Only
   Markdown is toggled; EPUB is read-only.
+- **Natural scroll** (`settings.json` field `natural_scroll`, default `false`) inverts the
+  vertical pointer wheel delta only: wheel-up pushes the page up (content lower down comes
+  into view), wheel-down pulls the page down. It does not reshape the view and composes with
+  reverse scroll by canceling its wheel inversion.
 - **Reverse scroll** (`settings.json` field `reverse_scroll`, default `false`) is a view mode:
   the scroll offset counts from the document's end and progress is 0 at the reading start.
   Stored reading positions remain in reading order, so toggling the mode keeps the same place.
-  The Appearance panel has a Scrolling row; the keyboard PageUp/PageDown and Home/End keys and
-  TOC jumps follow the flow. Document content order is unchanged (top-down).
+  The Appearance panel has a Scrolling section with both Natural scroll and Reverse scroll
+  rows; the keyboard PageUp/PageDown and Home/End keys and TOC jumps follow the flow.
+  Document content order is unchanged (top-down).
 
 Out of scope for v1 (per REQUIREMENTS.md): DRM, fixed-layout/comic EPUBs, audio/video, other
 formats, search, bookmarks, annotations, selection/copy, pagination, math rendering, sepia,

@@ -125,6 +125,7 @@ enum FocusTarget {
     LineHeightUp,
     ColumnWidthDown,
     ColumnWidthUp,
+    NaturalScrollToggle,
     ReverseScrollToggle,
     SidebarWidthDown,
     SidebarWidthUp,
@@ -149,6 +150,7 @@ impl FocusTarget {
                 | FocusTarget::LineHeightUp
                 | FocusTarget::ColumnWidthDown
                 | FocusTarget::ColumnWidthUp
+                | FocusTarget::NaturalScrollToggle
                 | FocusTarget::ReverseScrollToggle
                 | FocusTarget::SidebarWidthDown
                 | FocusTarget::SidebarWidthUp
@@ -539,7 +541,7 @@ impl EblaApp {
             FocusTarget::FontSizeDown | FocusTarget::FontSizeUp => Some(2),
             FocusTarget::LineHeightDown | FocusTarget::LineHeightUp => Some(3),
             FocusTarget::ColumnWidthDown | FocusTarget::ColumnWidthUp => Some(4),
-            FocusTarget::ReverseScrollToggle => Some(5),
+            FocusTarget::NaturalScrollToggle | FocusTarget::ReverseScrollToggle => Some(5),
             FocusTarget::SidebarWidthDown
             | FocusTarget::SidebarWidthUp
             | FocusTarget::ResetSidebar => Some(6),
@@ -576,6 +578,7 @@ impl EblaApp {
             targets.push(FocusTarget::LineHeightUp);
             targets.push(FocusTarget::ColumnWidthDown);
             targets.push(FocusTarget::ColumnWidthUp);
+            targets.push(FocusTarget::NaturalScrollToggle);
             targets.push(FocusTarget::ReverseScrollToggle);
             targets.push(FocusTarget::SidebarWidthDown);
             targets.push(FocusTarget::SidebarWidthUp);
@@ -740,6 +743,7 @@ impl EblaApp {
             FocusTarget::LineHeightUp => self.adjust_line_height(0.05, cx),
             FocusTarget::ColumnWidthDown => self.adjust_column_width(-40.0, cx),
             FocusTarget::ColumnWidthUp => self.adjust_column_width(40.0, cx),
+            FocusTarget::NaturalScrollToggle => self.toggle_natural_scroll(cx),
             FocusTarget::ReverseScrollToggle => self.toggle_reverse_scroll(cx),
             FocusTarget::SidebarWidthDown => {
                 self.adjust_sidebar_width(-SIDEBAR_WIDTH_STEP, cx);
@@ -1200,6 +1204,12 @@ impl EblaApp {
         cx.notify();
     }
 
+    fn toggle_natural_scroll(&mut self, cx: &mut Context<Self>) {
+        self.settings.natural_scroll = !self.settings.natural_scroll;
+        self.save_settings();
+        cx.notify();
+    }
+
     fn toggle_reverse_scroll(&mut self, cx: &mut Context<Self>) {
         // Preserve the reading position across the view flip: the stored
         // position is in reading order, the screen offset is mirrored.
@@ -1496,7 +1506,11 @@ impl EblaApp {
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let raw = event.delta.pixel_delta(window.line_height()).y.as_f32();
-        let delta = raw * self.scroll_direction();
+        // Pointer scrolls (a physical mouse wheel or a trackpad) obey the
+        // natural-scroll toggle, which is independent of the whole-view
+        // reverse-scroll mode.
+        let natural = if self.settings.natural_scroll { -1.0 } else { 1.0 };
+        let delta = raw * self.scroll_direction() * natural;
         if self.scroll_by(delta) {
             self.sync_active_position();
             self.touch_active_position();
@@ -2734,7 +2748,18 @@ impl EblaApp {
                 this.adjust_column_width(40.0, cx);
             }),
         );
+        let natural_scroll_row = toggle_row(
+            "natural-scroll-toggle",
+            "Natural scroll",
+            self.settings.natural_scroll,
+            palette,
+            self.focus_target == Some(FocusTarget::NaturalScrollToggle),
+            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.toggle_natural_scroll(cx);
+            }),
+        );
         let reverse_scroll_row = toggle_row(
+            "reverse-scroll-toggle",
             "Reverse scroll",
             self.settings.reverse_scroll,
             palette,
@@ -2843,6 +2868,7 @@ impl EblaApp {
                             .flex_col()
                             .gap(px(6.0))
                             .child(section_label("Scrolling"))
+                            .child(natural_scroll_row)
                             .child(reverse_scroll_row),
                     )
                     .child(
@@ -3295,6 +3321,7 @@ fn numeric_row(
 }
 
 fn toggle_row(
+    id: &'static str,
     label: &'static str,
     on: bool,
     palette: Palette,
@@ -3302,8 +3329,8 @@ fn toggle_row(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     div()
-        .id("reverse-scroll-toggle")
-        .debug_selector(|| "reverse-scroll-toggle".to_string())
+        .id(id)
+        .debug_selector(move || id.to_string())
         .flex()
         .flex_row()
         .items_center()
@@ -3507,12 +3534,84 @@ mod tests {
         app.update(&mut vcx, |app, cx| app.toggle_settings_panel(false, cx));
         vcx.run_until_parked();
         assert!(!app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
+        assert!(!app.read_with(&vcx, |app, _| app.settings.natural_scroll));
         let row = vcx
             .debug_bounds("reverse-scroll-toggle")
             .expect("reverse scroll toggle should be laid out");
         vcx.simulate_click(row.center(), Modifiers::default());
         vcx.run_until_parked();
         assert!(app.read_with(&vcx, |app, _| app.settings.reverse_scroll));
+        let natural_row = vcx
+            .debug_bounds("natural-scroll-toggle")
+            .expect("natural scroll toggle should be laid out");
+        vcx.simulate_click(natural_row.center(), Modifiers::default());
+        vcx.run_until_parked();
+        assert!(app.read_with(&vcx, |app, _| app.settings.natural_scroll));
+    }
+
+    #[gpui::test]
+    async fn natural_scroll_inverts_the_physical_wheel_direction(cx: &mut TestAppContext) {
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            420.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        app.update(&mut vcx, |app, cx| {
+            app.settings.reverse_scroll = false;
+            app.settings.natural_scroll = false;
+            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
+        });
+        cx.run_until_parked();
+        let lists = app
+            .read_with(&vcx, |app, _| {
+                app.tabs.first().and_then(|tab| {
+                    tab.book.toc.iter().position(|entry| entry.title == "Lists")
+                })
+            })
+            .expect("Lists entry in TOC");
+        app.update(&mut vcx, |app, cx| app.jump_to_toc(lists, cx));
+        vcx.run_until_parked();
+
+        let wheel = |vcx: &mut VisualTestContext, delta: f32| {
+            vcx.simulate_event(gpui::ScrollEvent {
+                position: point(px(700.0), px(300.0)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                ..Default::default()
+            });
+            vcx.run_until_parked();
+        };
+
+        // A wheel event arrives as a signed y delta; the physical direction
+        // maps to the sign in the platform layer. Natural scrolling must
+        // invert whatever traditional scrolling does.
+        let before = app.read_with(&vcx, |app, _| app.scroll_y);
+
+        app.update(&mut vcx, |app, cx| {
+            app.settings.natural_scroll = false;
+            app.set_scroll_y(before, cx);
+        });
+        vcx.run_until_parked();
+        wheel(&mut vcx, 120.0);
+        let traditional_step = app.read_with(&vcx, |app, _| app.scroll_y) - before;
+
+        app.update(&mut vcx, |app, cx| {
+            app.settings.natural_scroll = true;
+            app.set_scroll_y(before, cx);
+        });
+        vcx.run_until_parked();
+        wheel(&mut vcx, 120.0);
+        let natural_step = app.read_with(&vcx, |app, _| app.scroll_y) - before;
+
+        assert!(
+            traditional_step.abs() > 1.0,
+            "a wheel event should move the view: {traditional_step}"
+        );
+        assert!(
+            (traditional_step + natural_step).abs() < 1.0,
+            "natural scroll must invert the wheel: traditional {traditional_step}, natural {natural_step}"
+        );
     }
 
     #[gpui::test]

@@ -45,6 +45,12 @@ pub struct Settings {
     /// Invert the vertical scroll direction (wheel and scroll keys).
     #[serde(default)]
     pub reverse_scroll: bool,
+    /// Natural (reversed) mouse-wheel scrolling: rolling the wheel away from
+    /// you (up) moves the page up to reveal content below it, and pulling the
+    /// wheel toward you (down) moves the page down. Applies to the physical
+    /// mouse wheel only; it is independent of `reverse_scroll`.
+    #[serde(default)]
+    pub natural_scroll: bool,
 }
 
 impl Default for Settings {
@@ -58,6 +64,7 @@ impl Default for Settings {
             sidebar_visible: true,
             sidebar_width: SIDEBAR_WIDTH_DEFAULT,
             reverse_scroll: false,
+            natural_scroll: false,
         }
     }
 }
@@ -339,6 +346,10 @@ fn save_settings_merged_at(
             merged.reverse_scroll = updated.reverse_scroll;
             changed = true;
         }
+        if updated.natural_scroll != baseline.natural_scroll {
+            merged.natural_scroll = updated.natural_scroll;
+            changed = true;
+        }
         if !changed {
             return Ok(());
         }
@@ -550,6 +561,27 @@ mod tests {
         assert!(settings.sidebar_visible);
         assert_eq!(settings.sidebar_width, SIDEBAR_WIDTH_DEFAULT);
         assert!(!settings.reverse_scroll);
+        assert!(!settings.natural_scroll);
+    }
+
+    #[test]
+    fn natural_scroll_setting_round_trips_and_merges() {
+        let settings = Settings {
+            natural_scroll: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert!(restored.natural_scroll);
+        assert!(!restored.reverse_scroll);
+
+        let dir = temp_dir("natural-scroll-merge");
+        let path = settings_path_in(&dir);
+        let baseline = Settings::default();
+        let mut updated = baseline.clone();
+        updated.natural_scroll = true;
+        save_settings_merged_at(&path, &updated, &baseline).unwrap();
+        assert!(load_settings_at(&path).natural_scroll);
     }
 
     #[test]
