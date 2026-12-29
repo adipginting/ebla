@@ -62,7 +62,8 @@ pub fn reader_css(settings: &Settings, dark: bool) -> String {
          body * {{ color: {foreground} !important; }}\n\
          body a, body a * {{ color: {accent} !important; }}\n\
          body p, body li, body dd, body dt, body blockquote {{ line-height: {line_height} !important; }}\n\
-         code, pre, kbd, samp {{ font-family: {MONO_STACK} !important; }}\n"
+         code, pre, kbd, samp {{ font-family: {MONO_STACK} !important; }}\n\
+         body input.task-list-item-checkbox, body input[type=\"checkbox\"] {{ vertical-align: middle; margin: 0 0.4em 0 0; position: relative; top: -0.05em; }}\n"
     )
 }
 
@@ -96,6 +97,13 @@ mod tests {
         assert!(css.contains(DARK_BACKGROUND));
         assert!(css.contains(DARK_ACCENT));
         assert!(css.contains("color-scheme: dark"));
+    }
+
+    #[test]
+    fn task_list_checkboxes_are_centered_against_their_text() {
+        let css = reader_css(&Settings::default(), false);
+        assert!(css.contains("input.task-list-item-checkbox"));
+        assert!(css.contains("vertical-align: middle"));
     }
 
     #[test]
