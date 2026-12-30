@@ -156,7 +156,7 @@ sudo apt install ./dist/ebla_0.1.0-1_amd64.deb
 ```
 
 The package owns `/usr/bin/ebla`, `/usr/share/applications/ebla.desktop`, the hicolor icons,
-and `/usr/share/doc/ebla/{copyright,LICENSE-MIT,LICENSE-APACHE,OFL-1.1.txt}`. It does not
+and `/usr/share/doc/ebla/{copyright,LICENSE,OFL-1.1.txt}`. It does not
 write user configuration or sessions. Its `postinst`/`postrm` scripts refresh the desktop and
 icon caches when the relevant tools are installed. The declared runtime dependencies cover the
 libraries linked by the binary plus the Wayland, EGL/GLES, and Vulkan libraries GPUI loads at
@@ -328,7 +328,10 @@ The current file lints with 0 errors and 0 warnings.
 
 ## License
 
-Code and original project assets are dual-licensed under MIT OR Apache-2.0. The app icon's
-cuneiform glyph outlines come from Noto Sans Cuneiform under the SIL Open Font License 1.1; see
-[assets/README.md](assets/README.md) and `assets/OFL-1.1.txt`. See `LICENSE-MIT` and
-`LICENSE-APACHE`.
+ebla's own source code and original project assets are licensed under the GNU General Public
+License, version 2 only (GPL-2.0-only); see `LICENSE`. This does not cover third-party
+libraries used by the project: crates in `Cargo.lock` (GPUI, Blitz, Stylo, Parley, Comrak,
+rbook, Vello, and others) keep their own licenses, as listed in each crate's manifest.
+
+The app icon's cuneiform glyph outlines come from Noto Sans Cuneiform under the SIL Open Font
+License 1.1; see [assets/README.md](assets/README.md) and `assets/OFL-1.1.txt`.

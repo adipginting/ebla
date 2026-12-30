@@ -4,10 +4,11 @@ Source: local source checkout
 
 Files: *
 Copyright: 2026 the ebla authors
-License: MIT or Apache-2.0
- This project is dual-licensed under MIT or Apache-2.0, at your option. The
- full license texts are installed alongside this file as LICENSE-MIT and
- LICENSE-APACHE.
+License: GPL-2.0-only
+ ebla's own source code and original assets are licensed under the GNU
+ General Public License, version 2 only. Third-party crates linked into the
+ binary keep their own licenses. The full GPL-2 text is installed alongside
+ this file as LICENSE.
 
 Files: assets/ebla.svg
 Copyright: 2010-2020 Google Inc. / Google LLC

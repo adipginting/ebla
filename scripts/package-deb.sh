@@ -173,8 +173,7 @@ for size in "${icon_sizes[@]}"; do
 done
 install -Dm644 "$root/packaging/deb/copyright" \
     "$pkgroot/usr/share/doc/ebla/copyright"
-install -Dm644 "$root/LICENSE-MIT" "$pkgroot/usr/share/doc/ebla/LICENSE-MIT"
-install -Dm644 "$root/LICENSE-APACHE" "$pkgroot/usr/share/doc/ebla/LICENSE-APACHE"
+install -Dm644 "$root/LICENSE" "$pkgroot/usr/share/doc/ebla/LICENSE"
 install -Dm644 "$root/assets/OFL-1.1.txt" \
     "$pkgroot/usr/share/doc/ebla/OFL-1.1.txt"
 
@@ -200,8 +199,7 @@ for required in \
     usr/share/applications/ebla.desktop \
     usr/share/icons/hicolor/scalable/apps/ebla.svg \
     usr/share/doc/ebla/copyright \
-    usr/share/doc/ebla/LICENSE-MIT \
-    usr/share/doc/ebla/LICENSE-APACHE \
+    usr/share/doc/ebla/LICENSE \
     usr/share/doc/ebla/OFL-1.1.txt
 do
     [[ -f "$pkgroot/$required" ]] || die "staged file missing: $required"

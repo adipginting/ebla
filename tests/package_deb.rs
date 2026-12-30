@@ -121,8 +121,7 @@ fn deb_builder_creates_system_package_with_expected_layout() {
         "./usr/share/applications/ebla.desktop",
         "./usr/share/icons/hicolor/scalable/apps/ebla.svg",
         "./usr/share/doc/ebla/copyright",
-        "./usr/share/doc/ebla/LICENSE-MIT",
-        "./usr/share/doc/ebla/LICENSE-APACHE",
+        "./usr/share/doc/ebla/LICENSE",
         "./usr/share/doc/ebla/OFL-1.1.txt",
     ]
     .into_iter()
@@ -162,6 +161,20 @@ fn deb_builder_creates_system_package_with_expected_layout() {
     assert!(desktop.contains("Exec=ebla %F"));
     assert!(desktop.contains("Icon=ebla"));
     assert!(desktop.contains("MimeType=text/markdown;text/x-markdown;application/epub+zip;"));
+
+    let copyright =
+        fs::read_to_string(extracted.join("usr/share/doc/ebla/copyright")).unwrap();
+    assert!(copyright.contains("License: GPL-2.0-only"), "{copyright}");
+    assert!(
+        copyright.contains("Third-party crates") && copyright.contains("own licenses"),
+        "copyright should scope GPL to ebla's own work: {copyright}"
+    );
+    let license =
+        fs::read_to_string(extracted.join("usr/share/doc/ebla/LICENSE")).unwrap();
+    assert!(
+        license.contains("GNU GENERAL PUBLIC LICENSE") && license.contains("Version 2"),
+        "installed LICENSE should be the GPL-2 text"
+    );
 
     let control_dir = root.join("control");
     run(Command::new("dpkg-deb")

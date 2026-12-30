@@ -11,7 +11,8 @@ requirements interview; open technical risks are in §7.
   sidebar for the active tab.
 - Linux-first; app logic stays cross-platform-friendly (no Linux-only hacks unless required).
 - UI language: English.
-- App/binary name: `ebla`. License: dual MIT OR Apache-2.0.
+- App/binary name: `ebla`. License: GPL-2.0-only for ebla's own work (source and original
+  assets); third-party crates keep their own licenses.
 - v1 distribution: locally built `cargo build --release` binary and a local native convenience
   `.deb` package (`scripts/package-deb.sh`). Debian source packages, Flatpak, AppImage, signing,
   and APT repositories remain deferred.
@@ -113,5 +114,5 @@ media playback; editing; fixed-layout EPUB; DRM; other formats.
 - Blitz `DocumentConfig` supports viewport, base URL, and a custom `NetProvider`; layout via
   `doc.resolve(0.0)` and `TreeTraverser`/`node.final_layout()`; painting via
   `blitz_paint::paint_scene` into an anyrender `PaintScene`.
-- Stylo (transitive, MPL-2.0) is compatible with the app's dual MIT/Apache-2.0 license.
+- Stylo (transitive, MPL-2.0) is compatible with the app's GPL-2.0-only license.
 - Node 24 / npm 11 are available for the DESIGN.md linter.
