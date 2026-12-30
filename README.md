@@ -23,7 +23,15 @@ browser engine, and no JavaScript.
   convention in every ebla surface — the reader column, the Contents sidebar, the Appearance
   panel, and the font list: rolling the wheel away from you (up) moves the page up to reveal
   content lower down, and pulling it toward you (down) moves the page down. There is no scroll
-  setting; the behavior is enforced uniformly.
+  setting; the behavior is enforced uniformly. The Contents sidebar chains to the reader when
+  the TOC is at its end, and the TOC follows the current section as the reader moves.
+- **Back / Forward:** Alt+Left / Alt+Right (or the top-bar Back/Forward buttons) walk the
+  navigation trail: TOC jumps, in-book links, opening a document and switching tabs are all
+  recorded as stops with their reading positions. Forward entries are dropped when a new
+  navigation starts, and Forward re-visits a stop. Closed tabs are reopened from the trail.
+- **Remembered last document:** the trail and the last opened document (with reading position)
+  are saved to the `~/.ebla` dot file. On launch with no session state or CLI paths, ebla
+  reopens the last document at its saved position.
 - **Search in document:** Ctrl+F (or the top-bar Find button) opens a find bar with an input
   field, match counter, previous/next and close. Matching is case-insensitive over the rendered
   text of every chapter (Markdown and EPUB), every match is highlighted over the reader, and
@@ -39,10 +47,10 @@ browser engine, and no JavaScript.
 - **Appearance:** light/dark/follow-system, reading font family from system fonts, font size,
   line height, and column width. Reader settings override the book for those properties,
   including absolute font sizes; the rest of the book's CSS is honored.
-- **Shortcuts:** Ctrl+O open, Ctrl+W close tab, Ctrl+F find, Ctrl+Tab / Ctrl+Shift+Tab switch
-  tabs, Ctrl+Shift+PageUp/PageDown move the active tab, Ctrl+B hide/show the Contents sidebar,
-  Space/PageDown and PageUp scroll, Home/End jump to top/bottom, Escape closes the find bar,
-  Appearance, or errors.
+- **Shortcuts:** Ctrl+O open, Ctrl+W close tab, Ctrl+F find, Alt+Left / Alt+Right back/forward,
+  Ctrl+Tab / Ctrl+Shift+Tab switch tabs, Ctrl+Shift+PageUp/PageDown move the active tab,
+  Ctrl+B hide/show the Contents sidebar, Space/PageDown and PageUp scroll, Home/End jump to
+  top/bottom, Escape closes the find bar, Appearance, or errors.
 - **Keyboard focus:** Tab / Shift+Tab move through chrome controls, Enter or Space activates,
   Up/Down moves within Contents and the font list, and Left/Right adjusts numeric controls.
   Escape closes Appearance/errors, or leaves chrome focus when no panel is open.

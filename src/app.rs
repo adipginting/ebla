@@ -55,6 +55,8 @@ actions!(
         SearchNext,
         SearchPrev,
         SearchBackspace,
+        GoBack,
+        GoForward,
     ]
 );
 
@@ -244,6 +246,31 @@ pub struct EblaApp {
     /// Layout identity the current `search_matches` were computed against, so
     /// results are refreshed when the layout or active tab changes.
     search_layout_key: Option<(u64, Option<LayoutKey>, usize)>,
+    /// Back/forward navigation trail (visit order), persisted in the `~/.ebla`
+    /// dot file together with the last opened document.
+    nav_history: Vec<NavEntry>,
+    /// Index into `nav_history` of the entry representing the current
+    /// location, if the current location is on the trail.
+    nav_index: Option<usize>,
+    /// Where the dot file lives (`~/.ebla`); `None` disables persistence.
+    history_file_path: Option<PathBuf>,
+    /// Last TOC entry the sidebar auto-scrolled to, to avoid redundant
+    /// follow-scrolls while the reader stays inside one entry.
+    toc_followed: Option<usize>,
+    /// True between `begin_navigation` and `finish_navigation` so position
+    /// syncs do not overwrite the slot being left.
+    nav_in_flight: bool,
+    /// The most recently opened document (kept even after its tab is closed)
+    /// so the dot file can remember it and reopen it on the next launch.
+    last_document: Option<NavEntry>,
+}
+
+/// One stop on the back/forward trail: a document and the reading position
+/// inside it.
+#[derive(Clone, Debug, PartialEq)]
+struct NavEntry {
+    path: String,
+    position: ReadingPosition,
 }
 
 impl EblaApp {
@@ -290,6 +317,12 @@ impl EblaApp {
             search_matches: Vec::new(),
             search_index: 0,
             search_layout_key: None,
+            nav_history: Vec::new(),
+            nav_index: None,
+            history_file_path: crate::state::dotfile_path(),
+            toc_followed: None,
+            nav_in_flight: false,
+            last_document: None,
         };
 
         let saved_tabs = std::mem::take(&mut app.state.tabs);
@@ -334,10 +367,102 @@ impl EblaApp {
             );
         }
 
+        // Load the dot file (`~/.ebla`): the back/forward trail and the last
+        // opened document.
+        let history = app
+            .history_file_path
+            .as_deref()
+            .map(crate::state::load_history_file_at)
+            .unwrap_or_default();
+        app.load_history_dotfile(&history, cx);
+
         for path in cli_paths {
             app.open_path(path, true, cx);
         }
         app
+    }
+
+    /// Restore the navigation trail from the dot file and, when no document
+    /// was restored from the session state, reopen the last opened document
+    /// recorded there at its saved reading position.
+    fn load_history_dotfile(&mut self, history: &crate::state::HistoryFile, cx: &mut Context<Self>) {
+        self.last_document = history
+            .last
+            .as_ref()
+            .filter(|last| !last.path.is_empty())
+            .map(|last| NavEntry {
+                path: last.path.clone(),
+                position: last.position.unwrap_or_default(),
+            });
+        self.nav_history = history
+            .entries
+            .iter()
+            .filter(|entry| !entry.path.is_empty())
+            .map(|entry| NavEntry {
+                path: entry.path.clone(),
+                position: entry.position.unwrap_or_default(),
+            })
+            .collect();
+        self.nav_index = history
+            .index
+            .map(|index| index.min(self.nav_history.len().saturating_sub(1)));
+        if self.nav_history.is_empty() {
+            self.nav_index = None;
+        }
+
+        // Remember the last opened document: when nothing was restored from
+        // the session state and no CLI paths were given, reopen the last
+        // document recorded in the dot file.
+        if self.tabs.is_empty()
+            && let Some(last) = history.last.as_ref()
+            && !last.path.is_empty()
+        {
+            let path = PathBuf::from(&last.path);
+            if path.is_file() {
+                let saved_position = last
+                    .position
+                    .or_else(|| self.state.positions.get(&last.path).copied());
+                self.open_path(path, true, cx);
+                if let Some(index) = self.active
+                    && self
+                        .tabs
+                        .get(index)
+                        .is_some_and(|tab| tab.path_key == last.path)
+                    && let Some(position) = saved_position
+                {
+                    self.state.positions.insert(last.path.clone(), position);
+                    if let Some(tab) = self.tabs.get_mut(index) {
+                        tab.position = position;
+                    }
+                    self.scroll_y =
+                        Self::scroll_y_for_position(self.tabs[index].layout.as_ref(), &position);
+                }
+            }
+        }
+        // Seed the trail with the restored active document if the dot file
+        // did not carry one (first launch / pre-history state).
+        if self.nav_history.is_empty()
+            && let Some(location) = self.current_location()
+        {
+            self.nav_history.push(location);
+            self.nav_index = Some(0);
+        }
+        // When the restored active document is on the trail, make its entry
+        // the current one so Back/Forward start from the right place.
+        if let Some(location) = self.current_location() {
+            let on_trail = self
+                .nav_index
+                .and_then(|index| self.nav_history.get(index))
+                .is_some_and(|entry| entry.path == location.path);
+            if !on_trail
+                && let Some(index) = self
+                    .nav_history
+                    .iter()
+                    .position(|entry| entry.path == location.path)
+            {
+                self.nav_index = Some(index);
+            }
+        }
     }
 
     fn open_book_dialog(&mut self, cx: &mut Context<Self>) {
@@ -358,6 +483,9 @@ impl EblaApp {
                 self.activate_tab(index, cx);
             }
             return;
+        }
+        if activate {
+            self.begin_navigation();
         }
         self.sync_active_position();
         let id = self.next_id;
@@ -389,8 +517,219 @@ impl EblaApp {
                     }
                     self.active = Some(index);
                     self.scroll_y = 0.0;
+                    self.finish_navigation();
+                    self.last_document = self.current_location();
                 }
                 self.error = None;
+                self.save_state_now();
+                cx.notify();
+            }
+            Err(err) => {
+                self.error = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    // ---- Back/forward navigation trail and dot file -----------------------
+
+    fn current_location(&self) -> Option<NavEntry> {
+        let index = self.active?;
+        let tab = self.tabs.get(index)?;
+        Some(NavEntry {
+            path: tab.path_key.clone(),
+            position: tab.position,
+        })
+    }
+
+    /// Snapshot the current location into the history before navigating away
+    /// from it, dropping any forward entries and updating the current slot's
+    /// position so Back returns to the exact spot the reader left.
+    fn begin_navigation(&mut self) {
+        self.nav_in_flight = true;
+        self.sync_active_position();
+        let Some(location) = self.current_location() else {
+            return;
+        };
+        if let Some(index) = self.nav_index
+            && let Some(entry) = self.nav_history.get_mut(index)
+            && entry.path == location.path
+        {
+            entry.position = location.position;
+            return;
+        }
+        let keep = self.nav_index.map(|index| index + 1).unwrap_or(0);
+        self.nav_history.truncate(keep);
+        if self.nav_history.last().is_some_and(|entry| entry.path == location.path) {
+            if let Some(entry) = self.nav_history.last_mut() {
+                entry.position = location.position;
+            }
+            self.nav_index = Some(self.nav_history.len() - 1);
+        } else {
+            self.nav_history.push(location);
+            self.nav_index = Some(self.nav_history.len() - 1);
+        }
+    }
+
+    /// Record the location just landed on as a new history entry (unless it
+    /// is the same as the current slot).
+    fn finish_navigation(&mut self) {
+        self.sync_active_position();
+        self.nav_in_flight = false;
+        let Some(location) = self.current_location() else {
+            return;
+        };
+        if let Some(index) = self.nav_index
+            && self.nav_history.get(index) == Some(&location)
+        {
+            self.persist_history_file();
+            return;
+        }
+        let keep = self.nav_index.map(|index| index + 1).unwrap_or(0);
+        self.nav_history.truncate(keep);
+        // In-document jumps (e.g. TOC entries of the same file) are distinct
+        // trail stops, so the entry is pushed even when the path matches.
+        self.nav_history.push(location);
+        self.nav_index = Some(self.nav_history.len() - 1);
+        self.persist_history_file();
+    }
+
+    /// Keep the current history slot in sync with the reading position so the
+    /// dot file always remembers where the reader actually is. Skipped while
+    /// a navigation is in flight, when the reader temporarily stands on the
+    /// way out of the slot being left.
+    fn sync_history_position(&mut self) {
+        if self.nav_in_flight {
+            return;
+        }
+        let Some(location) = self.current_location() else {
+            return;
+        };
+        if let Some(index) = self.nav_index
+            && let Some(entry) = self.nav_history.get_mut(index)
+            && entry.path == location.path
+        {
+            entry.position = location.position;
+        }
+    }
+
+    fn history_file_contents(&self) -> crate::state::HistoryFile {
+        let last = self
+            .current_location()
+            .or_else(|| self.last_document.clone())
+            .map(|location| SavedTab {
+                path: location.path,
+                position: Some(location.position),
+            });
+        crate::state::HistoryFile {
+            last,
+            entries: self
+                .nav_history
+                .iter()
+                .map(|entry| SavedTab {
+                    path: entry.path.clone(),
+                    position: Some(entry.position),
+                })
+                .collect(),
+            index: self.nav_index,
+        }
+    }
+
+    fn persist_history_file(&mut self) {
+        let Some(path) = self.history_file_path.as_ref() else {
+            return;
+        };
+        let mut contents = self.history_file_contents();
+        contents.sanitize();
+        let _ = crate::state::save_history_file_at(path, &contents);
+    }
+
+    fn can_go_back(&self) -> bool {
+        self.nav_index.is_some_and(|index| index > 0)
+    }
+
+    fn can_go_forward(&self) -> bool {
+        self.nav_index
+            .is_some_and(|index| index + 1 < self.nav_history.len())
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.nav_index else {
+            return;
+        };
+        if index == 0 {
+            return;
+        }
+        self.navigate_to_history(index - 1, cx);
+    }
+
+    fn go_forward(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.nav_index else {
+            return;
+        };
+        if index + 1 >= self.nav_history.len() {
+            return;
+        }
+        self.navigate_to_history(index + 1, cx);
+    }
+
+    /// Move to the history entry at `index`, reopening its document if the
+    /// tab was closed and restoring the saved reading position.
+    fn navigate_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.nav_history.get(index).cloned() else {
+            return;
+        };
+        self.sync_active_position();
+        self.sync_history_position();
+        let path = PathBuf::from(&entry.path);
+        let existing = self.tabs.iter().position(|tab| tab.path_key == entry.path);
+        if let Some(tab_index) = existing {
+            if let Some(tab) = self.tabs.get_mut(tab_index) {
+                tab.position = entry.position;
+            }
+            self.state.positions.insert(entry.path.clone(), entry.position);
+            self.pending_scroll = None;
+            self.active = Some(tab_index);
+            // If the layout is not built yet the position is applied once it
+            // installs (step_layout_job scrolls to `tab.position`).
+            self.scroll_y = Self::scroll_y_for_position(
+                self.tabs.get(tab_index).and_then(|tab| tab.layout.as_ref()),
+                &entry.position,
+            );
+            self.nav_index = Some(index);
+            self.last_document = self.current_location();
+            self.error = None;
+            self.persist_history_file();
+            self.save_state_now();
+            cx.notify();
+            return;
+        }
+        // The tab was closed: reopen it, then land on the saved position.
+        let id = self.next_id;
+        match Book::load(&path, id) {
+            Ok(book) => {
+                self.next_id += 1;
+                let path_key = path.to_string_lossy().into_owned();
+                self.state.positions.insert(path_key.clone(), entry.position);
+                self.state.note_recent(&path_key);
+                let tab_index = self.tabs.len();
+                self.tabs.push(OpenTab {
+                    book: Arc::new(book),
+                    path_key,
+                    layout: None,
+                    layout_key: None,
+                    position: entry.position,
+                    render_error: None,
+                    checkbox_states: Vec::new(),
+                    pending_checkboxes: std::collections::BTreeMap::new(),
+                });
+                self.pending_scroll = None;
+                self.active = Some(tab_index);
+                self.scroll_y = 0.0;
+                self.nav_index = Some(index);
+                self.last_document = self.current_location();
+                self.error = None;
+                self.persist_history_file();
                 self.save_state_now();
                 cx.notify();
             }
@@ -405,15 +744,21 @@ impl EblaApp {
         if index >= self.tabs.len() {
             return;
         }
+        if self.active == Some(index) {
+            return;
+        }
+        self.begin_navigation();
         if self.active != Some(index) {
             self.pending_scroll = None;
         }
         self.sync_active_position();
         self.active = Some(index);
+        self.toc_followed = None;
         self.scroll_y = Self::scroll_y_for_position(
             self.tabs.get(index).and_then(|tab| tab.layout.as_ref()),
             &self.tabs[index].position,
         );
+        self.finish_navigation();
         self.error = None;
         self.save_state_now();
         cx.notify();
@@ -506,6 +851,7 @@ impl EblaApp {
         if let Some(tab) = self.tabs.get_mut(index) {
             tab.position = position;
         }
+        self.sync_history_position();
     }
 
     fn touch_active_position(&mut self) {
@@ -1089,6 +1435,9 @@ impl EblaApp {
         };
         self.pending_scroll = None;
         self.set_scroll_y(target, cx);
+        // A deferred TOC jump or in-book link completes its navigation once
+        // the target chapter's layout has arrived.
+        self.finish_navigation();
     }
 
     fn state_snapshot(&self) -> AppState {
@@ -1117,6 +1466,7 @@ impl EblaApp {
         let snapshot = self.state_snapshot();
         let _ = save_state_merged(&snapshot);
         let _ = save_session(&self.instance_id, &snapshot);
+        self.persist_history_file();
         self.last_persist = Instant::now();
     }
 
@@ -1578,6 +1928,14 @@ impl EblaApp {
         self.open_search(cx);
     }
 
+    fn go_back_action(&mut self, _: &GoBack, _window: &mut Window, cx: &mut Context<Self>) {
+        self.go_back(cx);
+    }
+
+    fn go_forward_action(&mut self, _: &GoForward, _window: &mut Window, cx: &mut Context<Self>) {
+        self.go_forward(cx);
+    }
+
     fn close_search_action(&mut self, _: &CloseSearch, _window: &mut Window, cx: &mut Context<Self>) {
         self.close_search(cx);
     }
@@ -1637,14 +1995,24 @@ impl EblaApp {
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let raw = event.delta.pixel_delta(window.line_height()).y.as_f32();
-        // Natural scrolling is enforced everywhere: the wheel direction is
-        // always inverted relative to the platform delta.
-        let delta = -raw;
+        // Natural scrolling is enforced everywhere, matching the sidebar
+        // overlay's inversion: the platform delta is applied directly to the
+        // reader's scroll position (wheel-away pushes the page up to reveal
+        // content lower down).
+        self.scroll_reader_by(raw, cx);
+    }
+
+    /// Scroll the reader column by `delta` pixels (positive = further down
+    /// the document) and persist the reading position.
+    fn scroll_reader_by(&mut self, delta: f32, cx: &mut Context<Self>) -> bool {
         if self.scroll_by(delta) {
             self.sync_active_position();
             self.touch_active_position();
             self.maybe_save_state();
             cx.notify();
+            true
+        } else {
+            false
         }
     }
 
@@ -1654,7 +2022,17 @@ impl EblaApp {
     /// `ScrollEvent` listener over the container bounds, negates the delta,
     /// moves the handle's offset, and stops propagation so the default
     /// (wrong-direction) handler never runs.
-    fn natural_scroll_overlay(handle: ScrollHandle) -> AnyElement {
+    ///
+    /// `on_overflow` receives the portion of the wheel delta the container
+    /// could not absorb because it is already at the start/end of its range
+    /// (scroll chaining): the Contents sidebar forwards it to the reader so
+    /// the wheel keeps working when the TOC cannot scroll any further.
+    fn natural_scroll_overlay(
+        handle: ScrollHandle,
+        on_overflow: Option<
+            Box<dyn Fn(f32, &mut Window, &mut App) + 'static>,
+        >,
+    ) -> AnyElement {
         canvas(
             move |bounds, window, _cx| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |_bounds, hitbox, window, _cx| {
@@ -1668,10 +2046,20 @@ impl EblaApp {
                     let delta = event.delta.pixel_delta(window.line_height());
                     let offset = handle.offset();
                     let max = handle.max_offset();
-                    let next = point(offset.x, (offset.y - delta.y).clamp(-max.y, px(0.0)));
+                    let desired = offset.y - delta.y;
+                    let next_y = desired.clamp(-max.y, px(0.0));
+                    let next = point(offset.x, next_y);
                     if next != offset {
                         handle.set_offset(next);
                         cx.notify(view_id);
+                    }
+                    // Portion that could not be applied (clamped away) flows
+                    // on to the next scroll target.
+                    let remainder = (desired - next_y).as_f32();
+                    if let Some(on_overflow) = on_overflow.as_ref()
+                        && remainder.abs() > 0.01
+                    {
+                        on_overflow(remainder, window, cx);
                     }
                     window.prevent_default();
                     cx.stop_propagation();
@@ -1853,8 +2241,10 @@ impl EblaApp {
                         });
                     (tab.book.id, chapter, anchor, target)
                 };
+                self.begin_navigation();
                 if let Some(target) = target {
                     self.set_scroll_y(target, cx);
+                    self.finish_navigation();
                 } else {
                     self.pending_scroll = Some(PendingScroll {
                         tab_id,
@@ -1897,8 +2287,10 @@ impl EblaApp {
                 });
             (tab.book.id, entry.chapter, anchor, target)
         };
+        self.begin_navigation();
         if let Some(target) = target {
             self.set_scroll_y(target, cx);
+            self.finish_navigation();
         } else {
             self.pending_scroll = Some(PendingScroll {
                 tab_id,
@@ -1906,6 +2298,19 @@ impl EblaApp {
                 anchor,
             });
             cx.notify();
+        }
+    }
+
+    /// Keep the Contents sidebar following the reader: when the active TOC
+    /// entry changes, scroll the sidebar so that entry stays in view.
+    fn follow_toc_entry(&mut self) {
+        let current = self.current_toc_entry();
+        if current == self.toc_followed {
+            return;
+        }
+        self.toc_followed = current;
+        if let Some(entry) = current {
+            self.toc_scroll.scroll_to_item(entry);
         }
     }
 
@@ -2277,6 +2682,26 @@ impl EblaApp {
                 this.open_search(cx);
             }),
         );
+        let back_enabled = self.can_go_back();
+        let forward_enabled = self.can_go_forward();
+        let back_button = nav_button(
+            "back-button",
+            "Back",
+            palette,
+            back_enabled,
+            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.go_back(cx);
+            }),
+        );
+        let forward_button = nav_button(
+            "forward-button",
+            "Forward",
+            palette,
+            forward_enabled,
+            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.go_forward(cx);
+            }),
+        );
         let appearance_button = button(
             "appearance-button",
             "Appearance",
@@ -2356,7 +2781,11 @@ impl EblaApp {
                     .when(has_tab && !self.settings.sidebar_visible, |this| {
                         this.child(show_contents_button)
                     })
-                    .when(has_tab, |this| this.child(find_button))
+                    .when(has_tab, |this| {
+                        this.child(back_button)
+                            .child(forward_button)
+                            .child(find_button)
+                    })
                     .child(open_button)
                     .child(appearance_button),
             )
@@ -2401,6 +2830,7 @@ impl EblaApp {
                     self.focus_target == Some(FocusTarget::Toc) && self.toc_focus == entry_index;
                 div()
                     .id(("toc-entry", entry_index))
+                    .debug_selector(move || format!("toc-entry-{entry_index}"))
                     .w_full()
                     .flex()
                     .items_center()
@@ -2550,8 +2980,7 @@ impl EblaApp {
                                         )
                                     })
                                     .children(entries),
-                            )
-                            .child(Self::natural_scroll_overlay(self.toc_scroll.clone())),
+                            ),
                     )
                     .child(
                         div()
@@ -2565,6 +2994,24 @@ impl EblaApp {
                     ),
             )
             .child(handle)
+            .child(Self::natural_scroll_overlay(
+                self.toc_scroll.clone(),
+                Some(Box::new({
+                    let entity = cx.entity();
+                    move |remainder, _window, cx| {
+                        entity.update(cx, |this, cx| {
+                            // `remainder` is in scroll-offset space (negative
+                            // offset = further down), the opposite sign of the
+                            // reader's scroll_y.
+                            this.scroll_reader_by(-remainder, cx);
+                            // This reader movement came from a wheel over the
+                            // sidebar; the TOC must not chase the now-current
+                            // entry and undo the manual sidebar scroll.
+                            this.toc_followed = this.current_toc_entry();
+                        });
+                    }
+                })),
+            ))
             .into_any_element()
     }
 
@@ -3086,7 +3533,7 @@ impl EblaApp {
                             .bg(palette.surface)
                             .children(font_rows),
                     )
-                    .child(Self::natural_scroll_overlay(self.font_scroll.clone())),
+                    .child(Self::natural_scroll_overlay(self.font_scroll.clone(), None)),
             );
         }
 
@@ -3268,7 +3715,7 @@ impl EblaApp {
                     .left(px(0.0))
                     .w(px(SETTINGS_WIDTH))
                     .h(px((reading_height - 48.0).max(0.0)))
-                    .child(Self::natural_scroll_overlay(self.settings_scroll.clone())),
+                    .child(Self::natural_scroll_overlay(self.settings_scroll.clone(), None)),
             )
             .into_any_element()
     }
@@ -3373,6 +3820,9 @@ impl Render for EblaApp {
         if has_tab && self.search_open {
             self.recompute_search(cx);
         }
+        if has_tab && self.settings.sidebar_visible {
+            self.follow_toc_entry();
+        }
 
         let mut slices = Vec::new();
         let mut progress = None;
@@ -3451,6 +3901,8 @@ impl Render for EblaApp {
             .on_action(cx.listener(Self::search_next_action))
             .on_action(cx.listener(Self::search_prev_action))
             .on_action(cx.listener(Self::search_backspace_action))
+            .on_action(cx.listener(Self::go_back_action))
+            .on_action(cx.listener(Self::go_forward_action))
             .on_drop(cx.listener(Self::on_file_drop));
 
         root = root.child(self.render_top_bar(palette, progress_label, cx));
@@ -3701,6 +4153,49 @@ fn button(
         .child(label)
 }
 
+/// Top-bar Back/Forward button: muted and inert when there is no history
+/// entry in that direction.
+fn nav_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    palette: Palette,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let label = label.into();
+    let debug = label.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || debug.clone())
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .h(px(36.0))
+        .px(px(10.0))
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(palette.outline)
+        .bg(palette.surface_container)
+        .text_size(px(13.0))
+        .text_color(if enabled {
+            palette.on_surface
+        } else {
+            palette.on_surface_variant
+        })
+        .opacity(if enabled { 1.0 } else { 0.5 })
+        .when(enabled, |style| {
+            style.cursor_pointer().hover(|style| {
+                style
+                    .bg(palette.primary_container)
+                    .text_color(palette.on_primary_container)
+            })
+        })
+        .on_click(on_click)
+        .child(label)
+}
+
 fn font_row(
     id: impl Into<ElementId>,
     label: String,
@@ -3871,6 +4366,8 @@ fn bind_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-f", OpenSearch, None),
         KeyBinding::new("shift-enter", SearchPrev, None),
         KeyBinding::new("backspace", SearchBackspace, None),
+        KeyBinding::new("alt-left", GoBack, None),
+        KeyBinding::new("alt-right", GoForward, None),
     ]);
 }
 
@@ -4150,6 +4647,223 @@ mod tests {
             (step_a + step_b).abs() < 1.0,
             "wheel direction must invert: {step_a} vs {step_b}"
         );
+    }
+
+    fn long_markdown(dir_name: &str, sections: usize) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "ebla-{dir_name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long.md");
+        let mut source = String::new();
+        for i in 0..sections {
+            source.push_str(&format!("## Section {i}\n\n{}", "text ".repeat(40)));
+            source.push_str("\n\n");
+        }
+        std::fs::write(&path, source).unwrap();
+        (dir, path)
+    }
+
+    #[gpui::test]
+    async fn sidebar_wheel_chains_to_reader_and_follows_current_entry(cx: &mut TestAppContext) {
+        let (dir, path) = long_markdown("toc-chain", 40);
+        let (mut vcx, app) = window_with(cx, AppState::default(), 420.0, Some(path)).await;
+        vcx.run_until_parked();
+        let pos = vcx.debug_bounds("sidebar").expect("sidebar").center();
+        // Wheel over the sidebar scrolls the TOC list.
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: pos,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(120.0))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let toc_after_one = app.read_with(&vcx, |app, _| app.toc_scroll.offset().y);
+        assert!(toc_after_one < px(0.0), "sidebar wheel should scroll the TOC: {toc_after_one:?}");
+        let reader_after_one = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert_eq!(reader_after_one, 0.0, "TOC still has room: reader stays put");
+
+        // Scroll the TOC to its end; further wheel-down keeps going in the
+        // reader instead of getting stuck.
+        let toc_max = app.read_with(&vcx, |app, _| app.toc_scroll.max_offset().y);
+        for _ in 0..60 {
+            vcx.simulate_event(gpui::ScrollEvent {
+                position: pos,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(120.0))),
+                ..Default::default()
+            });
+            vcx.run_until_parked();
+        }
+        let toc_end = app.read_with(&vcx, |app, _| app.toc_scroll.offset().y);
+        assert_eq!(toc_end, -toc_max, "TOC should reach its end");
+        let reader_after_end = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(
+            reader_after_end > 100.0,
+            "wheel past the TOC end should chain to the reader: {reader_after_end}"
+        );
+
+        // While the reader moves, the TOC sidebar follows the current entry:
+        // after jumping far down, the selected entry's scroll position is
+        // visible (offset at the bottom).
+        let last_entry = app.read_with(&vcx, |app, _| app.tabs[0].book.toc.len() - 1);
+        app.update(&mut vcx, |app, cx| app.jump_to_toc(last_entry, cx));
+        vcx.run_until_parked();
+        vcx.run_until_parked();
+        let followed = app.read_with(&vcx, |app, _| app.toc_scroll.offset().y);
+        assert!(
+            followed < px(0.0),
+            "TOC should follow the active entry: {followed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    async fn toc_click_still_works_under_sidebar_scroll_overlay(cx: &mut TestAppContext) {
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            420.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        app.update(&mut vcx, |app, cx| {
+            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
+        });
+        vcx.run_until_parked();
+        let entry = app
+            .read_with(&vcx, |app, _| {
+                app.tabs[0]
+                    .book
+                    .toc
+                    .iter()
+                    .position(|entry| entry.title == "Code")
+            })
+            .unwrap();
+        // Click the TOC entry via the debug bounds of the sidebar list item.
+        // `debug_bounds` needs a &'static str selector; the entry index is
+        // small and fixed, so leak the formatted selector for the test.
+        let selector: &'static str = Box::leak(format!("toc-entry-{entry}").into_boxed_str());
+        let bounds = vcx.debug_bounds(selector).expect("toc entry bounds");
+        let click_pos = bounds.center();
+        let before = app.read_with(&vcx, |app, _| app.scroll_y);
+        vcx.simulate_click(click_pos, Modifiers::default());
+        vcx.run_until_parked();
+        let after = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(after > before, "clicking the TOC entry should jump: {before} -> {after}");
+    }
+
+    #[gpui::test]
+    async fn back_and_forward_navigation(cx: &mut TestAppContext) {
+        cx.update(|cx| bind_keybindings(cx));
+        let (mut vcx, app) = window_with(
+            cx,
+            AppState::default(),
+            420.0,
+            Some(fixture("sample.md")),
+        )
+        .await;
+        app.update(&mut vcx, |app, cx| {
+            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
+        });
+        vcx.run_until_parked();
+        let lists = app
+            .read_with(&vcx, |app, _| {
+                app.tabs[0]
+                    .book
+                    .toc
+                    .iter()
+                    .position(|entry| entry.title == "Lists")
+            })
+            .unwrap();
+        let code = app
+            .read_with(&vcx, |app, _| {
+                app.tabs[0]
+                    .book
+                    .toc
+                    .iter()
+                    .position(|entry| entry.title == "Code")
+            })
+            .unwrap();
+        app.update(&mut vcx, |app, cx| app.jump_to_toc(lists, cx));
+        vcx.run_until_parked();
+        let lists_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        app.update(&mut vcx, |app, cx| app.jump_to_toc(code, cx));
+        vcx.run_until_parked();
+        let code_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(code_scroll > lists_scroll);
+        assert!(app.read_with(&vcx, |app, _| app.can_go_back()));
+        assert!(!app.read_with(&vcx, |app, _| app.can_go_forward()));
+
+        // Alt+Left goes back to the Lists jump.
+        vcx.simulate_keystrokes("alt-left");
+        vcx.run_until_parked();
+        let back_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(
+            (back_scroll - lists_scroll).abs() < 1.0,
+            "back should return to the Lists jump: {back_scroll} vs {lists_scroll}"
+        );
+        assert!(app.read_with(&vcx, |app, _| app.can_go_forward()));
+        // Alt+Right goes forward to Code again.
+        vcx.simulate_keystrokes("alt-right");
+        vcx.run_until_parked();
+        let forward_scroll = app.read_with(&vcx, |app, _| app.scroll_y);
+        assert!(
+            (forward_scroll - code_scroll).abs() < 1.0,
+            "forward should return to the Code jump: {forward_scroll} vs {code_scroll}"
+        );
+    }
+
+    #[gpui::test]
+    async fn dotfile_remembers_last_document_and_history(cx: &mut TestAppContext) {
+        let (dir, path) = long_markdown("dotfile", 6);
+        let dotfile = dir.join(".ebla");
+        let (mut vcx, app) = window_with(cx, AppState::default(), 420.0, Some(path.clone())).await;
+        app.update(&mut vcx, |app, _| {
+            app.history_file_path = Some(dotfile.clone());
+        });
+        app.update(&mut vcx, |app, cx| {
+            app.ensure_active_layout(720.0, 420.0, 1.0, false, cx);
+        });
+        vcx.run_until_parked();
+        let last_entry = app.read_with(&vcx, |app, _| app.tabs[0].book.toc.len() - 1);
+        app.update(&mut vcx, |app, cx| app.jump_to_toc(last_entry, cx));
+        vcx.run_until_parked();
+        app.update(&mut vcx, |app, _| app.persist_history_file());
+        let contents = std::fs::read_to_string(&dotfile).expect("dot file written");
+        assert!(contents.contains("\"last\""), "{contents}");
+        assert!(contents.contains("\"entries\""), "{contents}");
+        assert!(
+            contents.contains(&path.canonicalize().unwrap().to_string_lossy().to_string()),
+            "{contents}"
+        );
+
+        // A fresh app with no session state reopens the last document from
+        // the dot file and restores the back/forward trail.
+        let (mut vcx2, app2) = window_with(cx, AppState::default(), 420.0, None).await;
+        app2.update(&mut vcx2, |app, _| {
+            app.history_file_path = Some(dotfile.clone());
+            app.persist = false;
+        });
+        app2.update(&mut vcx2, |app, cx| {
+            let history = crate::state::load_history_file_at(&dotfile);
+            app.load_history_dotfile(&history, cx);
+        });
+        vcx2.run_until_parked();
+        assert_eq!(app2.read_with(&vcx2, |app, _| app.tabs.len()), 1);
+        assert!(
+            app2.read_with(&vcx2, |app, _| app.tabs[0].path_key.ends_with("long.md")),
+            "the last opened document should be reopened"
+        );
+        assert!(
+            app2.read_with(&vcx2, |app, _| app.nav_history.len() >= 2),
+            "history trail should be restored from the dot file"
+        );
+        assert!(app2.read_with(&vcx2, |app, _| app.can_go_back()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

@@ -174,6 +174,73 @@ pub struct SessionState {
     pub window: Option<WindowGeometry>,
 }
 
+/// Persistent navigation history stored in the `~/.ebla` dot file: the
+/// back/forward trail (entries in visit order and the index of the current
+/// entry) plus the last opened document so the app can reopen it on launch
+/// even when the session state is missing.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct HistoryFile {
+    pub last: Option<SavedTab>,
+    pub entries: Vec<SavedTab>,
+    pub index: Option<usize>,
+}
+
+impl HistoryFile {
+    pub fn sanitize(&mut self) {
+        self.entries.retain(|entry| !entry.path.is_empty());
+        if self.entries.is_empty() {
+            self.index = None;
+        } else {
+            let index = self.index.unwrap_or(0).min(self.entries.len() - 1);
+            self.index = Some(index);
+        }
+    }
+}
+
+/// Path of the ebla dot file in the user's home directory (`~/.ebla`).
+///
+/// Unit tests override `EblaApp::history_file_path` with a temp path instead
+/// of touching the user's real home directory.
+pub fn dotfile_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        return None;
+    }
+    #[cfg(not(test))]
+    {
+        let home = std::env::var_os("HOME")?;
+        if home.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(home).join(".ebla"))
+    }
+}
+
+pub fn load_history_file_at(path: &Path) -> HistoryFile {
+    let mut history: HistoryFile = read_json(path).unwrap_or_default();
+    history.sanitize();
+    history
+}
+
+pub fn load_history_file() -> HistoryFile {
+    dotfile_path()
+        .map(|path| load_history_file_at(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_history_file_at(path: &Path, history: &HistoryFile) -> io::Result<()> {
+    let json = serde_json::to_string_pretty(history).map_err(io::Error::other)?;
+    write_atomic(path, json.as_bytes())
+}
+
+pub fn save_history_file(history: &HistoryFile) -> io::Result<()> {
+    let Some(path) = dotfile_path() else {
+        return Ok(());
+    };
+    save_history_file_at(&path, history)
+}
+
 const SESSION_RETAIN: usize = 32;
 
 fn now_ms() -> u64 {
@@ -554,6 +621,41 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         assert!(!json.contains("reverse_scroll"));
         assert!(!json.contains("natural_scroll"));
+    }
+
+    #[test]
+    fn history_file_round_trips_and_sanitizes() {
+        let dir = temp_dir("history-file");
+        let path = dir.join(".ebla");
+        let entry = |path: &str, fraction: f32| SavedTab {
+            path: path.to_string(),
+            position: Some(ReadingPosition {
+                chapter: 0,
+                fraction,
+            }),
+        };
+        let history = HistoryFile {
+            last: Some(entry("/books/last.md", 0.4)),
+            entries: vec![entry("/books/a.md", 0.0), entry("/books/last.md", 0.4)],
+            index: Some(5),
+        };
+        save_history_file_at(&path, &history).unwrap();
+        let loaded = load_history_file_at(&path);
+        assert_eq!(loaded.last.as_ref().unwrap().path, "/books/last.md");
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(loaded.index, Some(1), "out-of-range index clamps to the last entry");
+
+        // Entries without paths are dropped and an empty trail has no index.
+        let mut bad = HistoryFile {
+            last: None,
+            entries: vec![entry("", 0.0)],
+            index: Some(3),
+        };
+        bad.sanitize();
+        assert!(bad.entries.is_empty());
+        assert_eq!(bad.index, None);
+        assert!(load_history_file_at(&dir.join("missing")).entries.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
