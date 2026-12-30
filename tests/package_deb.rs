@@ -122,7 +122,6 @@ fn deb_builder_creates_system_package_with_expected_layout() {
         "./usr/share/icons/hicolor/scalable/apps/ebla.svg",
         "./usr/share/doc/ebla/copyright",
         "./usr/share/doc/ebla/LICENSE",
-        "./usr/share/doc/ebla/OFL-1.1.txt",
     ]
     .into_iter()
     .map(str::to_string)

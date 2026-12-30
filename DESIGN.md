@@ -16,15 +16,14 @@ of warm paper, dark is ink on a dim desk.
 The reader's attention belongs to the book: chrome is furniture, one action leads each
 surface, and nothing moves while the reader is reading.
 
-The app mark is the Ebla tablet: a pale clay tablet bearing the cuneiform name of Ebla
-(𒌈𒆷, eb₂-la) in two large signs on a deep clay field. The name is the whole inscription;
-there are no decorative signs. The mark is a fixed image, not a theme component; it appears
-as the app icon, at the start of the top bar, and above the welcome message. It is small,
-static, non-interactive, and never appears in the reading column. Its clay field, tablet,
-and incisions are existing palette roles (`colors.primary`,
-`colors.light.primary-container`, `colors.light.on-primary-container`); the darker clay edge
-uses `colors.dark.primary-container`, and the tonal shadow is the incision color at low
-opacity. No new hues are introduced.
+The app mark is a flat-vector reading mark on the deep clay field: a cuneiform-style hash
+heading (built from angular wedge strokes) beside three document lines, a full-width rule, a
+document line interrupted by a Markdown dropdown caret (∨), and a checklist with wedge
+bullets. It is the whole mark; there are no decorative scenes. The mark is a fixed image,
+not a theme component; it appears as the app icon, at the start of the top bar, and above
+the welcome message. It is small, static, non-interactive, and never appears in the reading
+column. Its clay field is `colors.primary` and its incisions are
+`colors.light.on-primary-container`. No new hues are introduced.
 
 ## Colors
 
@@ -134,7 +133,7 @@ and centered inside the reading surface. The Contents sidebar defaults to 280 px
 widened to 480 px; the tab strip is 40 px tall, and the reading column is 720 px by default.
 Where the window has room, the sidebar leaves at least 360 px for the reading area; the 280 px
 minimum wins on narrower windows. Its visibility and width are remembered as layout
-preferences, and the top-bar tablet mark sits in a 32 px slot around 24 px of artwork.
+preferences, and the top-bar Markdown mark sits in a 32 px slot around 24 px of artwork.
 Readable line length wins over edge-to-edge text; Appearance adjusts sidebar width, column
 width, line height, and type size without touching the rest of the chrome.
 
@@ -344,7 +343,7 @@ components:
 - Do keep the reading column the quietest thing on screen; chrome is furniture.
 - Do reserve the clay accent for the primary action, active tab, selected contents row, and
   app mark.
-- Do use the Ebla tablet mark only as the app identity: app icon, top bar, and welcome; keep
+- Do use the ebla Markdown mark only as the app identity: app icon, top bar, and welcome; keep
   it small, static, and outside the reading column.
 - Do use tonal surfaces and the hairline outline for grouping instead of shadows.
 - Do pair every accent or state with a non-color cue (weight, label, icon, position).
@@ -359,7 +358,8 @@ components:
 - Don't reflow the reading surface continuously while the sidebar width is being dragged.
 - Don't add other pictures, cuneiform textures, or decorative imagery to the reading surface
   or chrome.
-- Don't add extra script or symbols to the tablet; the two Ebla signs are the whole inscription.
+- Don't add extra script or symbols to the app mark; the hash heading, document lines, caret,
+  and checklist are the whole mark.
 - Don't make the book's own CSS follow ebla's design system; ebla's tokens style the chrome
   and the reader defaults only.
 - Don't invent new hues for one screen; extend the tokens instead and re-run the DESIGN.md

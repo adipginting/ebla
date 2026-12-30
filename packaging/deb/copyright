@@ -11,8 +11,8 @@ License: GPL-2.0-only
  this file as LICENSE.
 
 Files: assets/ebla.svg
-Copyright: 2010-2020 Google Inc. / Google LLC
-License: OFL-1.1
- The cuneiform glyph outlines in assets/ebla.svg were generated from Noto Sans
- Cuneiform. The full license text is installed alongside this file as
- OFL-1.1.txt.
+Copyright: 2026 the ebla authors
+License: GPL-2.0-only
+ The application icon is an original vector drawing of the ebla mark (a
+ cuneiform-style hash heading, a Markdown dropdown caret and a checklist on
+ a clay field). It uses no third-party artwork.

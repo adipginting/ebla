@@ -174,8 +174,6 @@ done
 install -Dm644 "$root/packaging/deb/copyright" \
     "$pkgroot/usr/share/doc/ebla/copyright"
 install -Dm644 "$root/LICENSE" "$pkgroot/usr/share/doc/ebla/LICENSE"
-install -Dm644 "$root/assets/OFL-1.1.txt" \
-    "$pkgroot/usr/share/doc/ebla/OFL-1.1.txt"
 
 installed_size="$(du -sk "$pkgroot" | awk '{ print $1 }')"
 [[ "$installed_size" =~ ^[0-9]+$ ]] || die "could not compute Installed-Size"
@@ -199,8 +197,7 @@ for required in \
     usr/share/applications/ebla.desktop \
     usr/share/icons/hicolor/scalable/apps/ebla.svg \
     usr/share/doc/ebla/copyright \
-    usr/share/doc/ebla/LICENSE \
-    usr/share/doc/ebla/OFL-1.1.txt
+    usr/share/doc/ebla/LICENSE
 do
     [[ -f "$pkgroot/$required" ]] || die "staged file missing: $required"
 done

@@ -61,9 +61,9 @@ browser engine, and no JavaScript.
   remote URLs and arbitrary local files are refused. No JavaScript runs.
 - **Errors:** malformed, unsupported, or DRM-protected files produce a readable error instead
   of a crash.
-- **Identity:** an original Ebla tablet mark — a pale clay tablet bearing the cuneiform name of
-  Ebla on the clay field — used as the app icon, the X11 window icon, the top-bar mark, and the
-  welcome mark.
+- **Identity:** an original Markdown mark — a cuneiform-style hash heading, a Markdown
+  dropdown caret and a checklist on the deep clay field — used as the app icon, the X11 window
+  icon, the top-bar mark, and the welcome mark.
 - **Packaging:** a readable local `.deb` flow installs the binary, desktop launcher, icons, and
   license notices system-wide. It is a native-architecture convenience package, not a signed
   distribution artifact.
@@ -156,7 +156,7 @@ sudo apt install ./dist/ebla_0.1.0-1_amd64.deb
 ```
 
 The package owns `/usr/bin/ebla`, `/usr/share/applications/ebla.desktop`, the hicolor icons,
-and `/usr/share/doc/ebla/{copyright,LICENSE,OFL-1.1.txt}`. It does not
+and `/usr/share/doc/ebla/{copyright,LICENSE}`. It does not
 write user configuration or sessions. Its `postinst`/`postrm` scripts refresh the desktop and
 icon caches when the relevant tools are installed. The declared runtime dependencies cover the
 libraries linked by the binary plus the Wayland, EGL/GLES, and Vulkan libraries GPUI loads at
@@ -233,11 +233,12 @@ in-book links to chapters that are not laid out yet wait for the target chapter 
 
 ## App icon
 
-The application mark is an original vector drawing of the famous Ebla tablet from Ebla (Tell
-Mardikh), Syria: a pale clay tablet bearing the two cuneiform signs of the name Ebla, 𒌈𒆷
-(eb₂-la), on the deep clay brand field. The signs are stacked so they stay large and legible at
-icon sizes. The source SVG, raster exports, palette mapping using existing DESIGN.md tokens, and
-the cuneiform-font notice are in [assets/README.md](assets/README.md).
+The application mark is an original flat vector drawing on the deep clay brand field: a
+cuneiform-style hash heading (#) built from angular wedge strokes beside three document
+lines, a full-width rule, a document line interrupted by a Markdown dropdown caret (∨), and
+a four-row checklist with wedge bullets. It reads at small sizes and needs no font at
+runtime. The source SVG, raster exports, and palette mapping using existing DESIGN.md tokens
+are in [assets/README.md](assets/README.md).
 
 The app embeds `ebla-512.png` for the X11 window icon and `ebla-256.png` for the top-bar and
 welcome marks. On Wayland, launcher/taskbar icons come from the installed desktop entry and
@@ -301,7 +302,7 @@ The current file lints with 0 errors and 0 warnings.
 | `src/state.rs` | Settings/AppState, XDG paths, per-instance sessions, and merge-on-save persistence |
 | `src/theme.rs` | DESIGN.md color roles for the GPUI UI |
 | `tests/` | Unit/integration tests and fixtures (`sample.md`, `mini.epub`) |
-| `assets/` | App icon SVG/PNGs, desktop-entry template, asset notes, and font license |
+| `assets/` | App icon SVG/PNGs, desktop-entry template, and asset notes |
 | `packaging/` | Debian package metadata and maintainer-script templates |
 | `scripts/` | Development cargo wrapper, per-user installer, and `.deb` package trigger |
 | `docs/` | Decision records, including the paint-bridge spike |
@@ -331,7 +332,6 @@ The current file lints with 0 errors and 0 warnings.
 ebla's own source code and original project assets are licensed under the GNU General Public
 License, version 2 only (GPL-2.0-only); see `LICENSE`. This does not cover third-party
 libraries used by the project: crates in `Cargo.lock` (GPUI, Blitz, Stylo, Parley, Comrak,
-rbook, Vello, and others) keep their own licenses, as listed in each crate's manifest.
-
-The app icon's cuneiform glyph outlines come from Noto Sans Cuneiform under the SIL Open Font
-License 1.1; see [assets/README.md](assets/README.md) and `assets/OFL-1.1.txt`.
+rbook, Vello, and others) keep their own licenses, as listed in each crate's manifest. The app
+icon is original vector artwork with no third-party glyph outlines; see
+[assets/README.md](assets/README.md).
