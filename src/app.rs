@@ -1994,12 +1994,10 @@ impl EblaApp {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = event.delta.pixel_delta(window.line_height()).y.as_f32();
-        // Natural scrolling is enforced everywhere, matching the sidebar
-        // overlay's inversion: the platform delta is applied directly to the
-        // reader's scroll position (wheel-away pushes the page up to reveal
-        // content lower down).
-        self.scroll_reader_by(raw, cx);
+        let delta = event.delta.pixel_delta(window.line_height()).y.as_f32();
+        // Keep the direction GPUI delivers. The platform owns natural-scroll
+        // preferences; applying another inversion here would override them.
+        self.scroll_reader_by(delta, cx);
     }
 
     /// Scroll the reader column by `delta` pixels (positive = further down
@@ -2016,18 +2014,16 @@ impl EblaApp {
         }
     }
 
-    /// Overlay element for a GPUI `overflow_scroll` container that enforces
-    /// natural wheel scrolling. GPUI's built-in handler applies the raw delta
-    /// in the bubble phase; this element registers a capture-phase
-    /// `ScrollEvent` listener over the container bounds, negates the delta,
-    /// moves the handle's offset, and stops propagation so the default
-    /// (wrong-direction) handler never runs.
+    /// Overlay for a GPUI `overflow_scroll` container. It applies the raw
+    /// platform delta using GPUI's scroll-handle convention (subtracting the
+    /// delta from its negative offset), then stops propagation so the built-in
+    /// bubble-phase handler does not apply it a second time.
     ///
     /// `on_overflow` receives the portion of the wheel delta the container
     /// could not absorb because it is already at the start/end of its range
     /// (scroll chaining): the Contents sidebar forwards it to the reader so
     /// the wheel keeps working when the TOC cannot scroll any further.
-    fn natural_scroll_overlay(
+    fn scroll_overlay(
         handle: ScrollHandle,
         on_overflow: Option<
             Box<dyn Fn(f32, &mut Window, &mut App) + 'static>,
@@ -2994,7 +2990,7 @@ impl EblaApp {
                     ),
             )
             .child(handle)
-            .child(Self::natural_scroll_overlay(
+            .child(Self::scroll_overlay(
                 self.toc_scroll.clone(),
                 Some(Box::new({
                     let entity = cx.entity();
@@ -3533,7 +3529,7 @@ impl EblaApp {
                             .bg(palette.surface)
                             .children(font_rows),
                     )
-                    .child(Self::natural_scroll_overlay(self.font_scroll.clone(), None)),
+                    .child(Self::scroll_overlay(self.font_scroll.clone(), None)),
             );
         }
 
@@ -3715,7 +3711,7 @@ impl EblaApp {
                     .left(px(0.0))
                     .w(px(SETTINGS_WIDTH))
                     .h(px((reading_height - 48.0).max(0.0)))
-                    .child(Self::natural_scroll_overlay(self.settings_scroll.clone(), None)),
+                    .child(Self::scroll_overlay(self.settings_scroll.clone(), None)),
             )
             .into_any_element()
     }
@@ -4599,7 +4595,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn wheel_scrolling_is_always_natural(cx: &mut TestAppContext) {
+    async fn wheel_scrolling_preserves_platform_delta_direction(cx: &mut TestAppContext) {
         let (mut vcx, app) = window_with(
             cx,
             AppState::default(),
@@ -4630,10 +4626,8 @@ mod tests {
             vcx.run_until_parked();
         };
 
-        // Natural scrolling is enforced: the wheel delta is always inverted
-        // relative to the platform sign. With no setting to change, the
-        // negative and positive wheel events must move the view in opposite
-        // directions with equal magnitude.
+        // Synthetic GPUI deltas must be applied without an app-level
+        // inversion: positive moves down and negative moves back up.
         let before = app.read_with(&vcx, |app, _| app.scroll_y);
         wheel(&mut vcx, 120.0);
         let step_a = app.read_with(&vcx, |app, _| app.scroll_y) - before;
@@ -4642,10 +4636,17 @@ mod tests {
         wheel(&mut vcx, -120.0);
         let step_b = app.read_with(&vcx, |app, _| app.scroll_y) - before;
 
-        assert!(step_a.abs() > 1.0, "wheel must scroll: {step_a}");
+        assert!(
+            step_a > 1.0,
+            "positive platform delta should move down: {step_a}"
+        );
+        assert!(
+            step_b < -1.0,
+            "negative platform delta should move up: {step_b}"
+        );
         assert!(
             (step_a + step_b).abs() < 1.0,
-            "wheel direction must invert: {step_a} vs {step_b}"
+            "opposite platform deltas should move in opposite directions: {step_a} vs {step_b}"
         );
     }
 
@@ -4687,8 +4688,8 @@ mod tests {
         let reader_after_one = app.read_with(&vcx, |app, _| app.scroll_y);
         assert_eq!(reader_after_one, 0.0, "TOC still has room: reader stays put");
 
-        // Scroll the TOC to its end; further wheel-down keeps going in the
-        // reader instead of getting stuck.
+        // Scroll the TOC to its end; further positive platform deltas keep
+        // going in the reader instead of getting stuck.
         let toc_max = app.read_with(&vcx, |app, _| app.toc_scroll.max_offset().y);
         for _ in 0..60 {
             vcx.simulate_event(gpui::ScrollEvent {
@@ -4867,7 +4868,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn sidebar_and_panel_wheel_scrolling_is_natural(cx: &mut TestAppContext) {
+    async fn sidebar_and_panel_scrolling_follow_platform_delta(cx: &mut TestAppContext) {
         let (mut vcx, app) = window_with(
             cx,
             AppState::default(),
@@ -4877,11 +4878,9 @@ mod tests {
         .await;
         app.update(&mut vcx, |app, cx| app.toggle_settings_panel(false, cx));
         vcx.run_until_parked();
-        // The settings panel is a scrollable GPUI container. Natural
-        // scrolling inverts the wheel delta: a negative delta (wheel toward
-        // the user on typical platforms) moves the content toward the start,
-        // i.e. the offset y becomes more positive (0 is the top).
-        // Scroll away from the start first so a wheel-up has room to move.
+        // For a GPUI scroll handle, a negative platform delta moves its
+        // negative offset toward zero (the start). Start partway down so the
+        // direction can be observed.
         app.update(&mut vcx, |app, _| {
             app.settings_scroll.set_offset(point(px(0.0), px(-284.5)));
         });
@@ -4893,22 +4892,24 @@ mod tests {
             ..Default::default()
         });
         vcx.run_until_parked();
-        let natural_up = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
+        let negative_delta_offset = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
         assert!(
-            natural_up > px(-284.5),
-            "natural wheel-up should move the view toward the start (offset y increases): -284.5 -> {natural_up:?}"
+            negative_delta_offset > px(-284.5),
+            "negative platform delta should move the panel toward the start: -284.5 -> \
+             {negative_delta_offset:?}"
         );
-        // The opposite wheel direction scrolls forward (content down).
+        // A positive delta should move the scroll handle farther down.
         vcx.simulate_event(gpui::ScrollEvent {
             position: point(px(1000.0), px(300.0)),
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(120.0))),
             ..Default::default()
         });
         vcx.run_until_parked();
-        let natural_down = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
+        let positive_delta_offset = app.read_with(&vcx, |app, _| app.settings_scroll.offset().y);
         assert!(
-            natural_down < natural_up,
-            "natural wheel-down should move the view forward (offset y decreases): {natural_up:?} -> {natural_down:?}"
+            positive_delta_offset < negative_delta_offset,
+            "positive platform delta should move the panel forward: {negative_delta_offset:?} \
+             -> {positive_delta_offset:?}"
         );
 
         // The TOC sidebar list: shrink the window so the entries overflow.
@@ -4940,7 +4941,7 @@ mod tests {
         let toc_after = app.read_with(&vcx, |app, _| app.toc_scroll.offset().y);
         assert!(
             toc_after > toc_mid,
-            "natural wheel-up in the TOC sidebar should move toward the start: {toc_mid:?} -> {toc_after:?}"
+            "negative platform delta should move the TOC toward the start: {toc_mid:?} -> {toc_after:?}"
         );
     }
 

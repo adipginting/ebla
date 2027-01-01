@@ -61,6 +61,9 @@ requirements interview; open technical risks are in §7.
 ## 4. UI/UX
 
 - Reading view: continuous vertical scrolling, one measured column, TOC sidebar. No pagination.
+- Wheel and trackpad scrolling preserves the direction supplied by GPUI; ebla does not add a
+  separate natural/reverse-scroll setting or invert platform input a second time. The reader,
+  Contents sidebar, and scrollable settings panels use the same direction.
 - TOC: EPUB navigation document/NCX; Markdown headings.
 - Progress shown as a percentage.
 - Links: in-book anchors/footnote links navigate within the document; `http(s)`/`mailto` open

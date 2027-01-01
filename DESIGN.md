@@ -186,7 +186,8 @@ a 200 ms decelerate curve; exits are shorter. Motion only communicates a change 
 happened — content is never animated while reading, and scrolling is immediate. Honor
 reduced-motion. Hiding the sidebar is immediate. Resizing previews with a neutral guide and
 commits when the pointer is released, so content is not animated through intermediate
-reflows.
+reflows. Wheel and trackpad direction follows the platform event in the reader and scrollable
+panels; ebla does not apply a second inversion or introduce a separate direction setting.
 
 ```yaml
 motion:
